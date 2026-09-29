@@ -12,15 +12,17 @@ const auth = require('../../lib/util/tbc-amm/authorization');
 const tape = require('../../lib/util/tbc-amm/tape');
 const math = require('../../lib/util/tbc-amm/math');
 const fees = require('../../lib/util/tbc-amm/fees');
+const { RATE_KEYS, FEE_CASES, DEFAULT_FEE_CONFIG, CUSTOM_FEE_CONFIG, feeConfig, ratesOnly, feePolicy } = require('./fee-fixtures.cjs');
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const keys = Array.from({ length: 6 }, (_, i) => new tbc.PrivateKey(String(i + 1).padStart(64, '0')));
 const hashes = keys.map(key => key.toAddress().hashBuffer.toString('hex'));
 const parameters = authorization => ({ originalUTXO: Buffer.from('01'.repeat(32) + '03000000', 'hex'),
-  tbcFeeScriptHash: fees.deriveFeeRecipient(fees.resolveSwapFeePolicy().serviceFeeAddress).feeScriptHash32,
+  tbcFeeScriptHash: fees.deriveFeeRecipient(feePolicy().serviceFeeAddress).feeScriptHash32,
   ftTapeSize: 66, authorization });
 const fields = (locked = false, timed = false) => ({ ftLpPartialHash: Buffer.alloc(32, 0x11), ftLpCodeSize: 2659,
   ftAPartialHash: Buffer.alloc(32, 0x22), ftACodeSize: 2660, ftLpAmount: 3n, ftAAmount: 5n, tbcAmount: 7n,
-  ftAContractId: '0123456789abcdef'.repeat(4), serviceFeeRate: 35, lpPlan: 1,
+  ftAContractId: '0123456789abcdef'.repeat(4), lpFeeRate: 0x0123, taxFeeRate: 0x0234,
+  serviceProviderFeeRate: 0x0345, protocolFeeRate: 0x0456, feeAddress: Buffer.alloc(20, 0x33),
   withSwapHashLock: locked, withLpLocktime: timed, withLpHashLock: locked });
 const initial = { ftLpAmount: 0n, ftAAmount: 0n, tbcAmount: 0n, poolValue: 1500n };
 const funded = { ftLpAmount: 100000000n, ftAAmount: 200000000n, tbcAmount: 100000000n, poolValue: 100001500n };
@@ -29,7 +31,7 @@ test('frozen JSON and template checksums match the published manifest', () => {
   assert.equal(artifacts.TBC_AMM_ARTIFACT_MANIFEST.sourceCommit, null);
   assert.equal(artifacts.TBC_AMM_ARTIFACT_MANIFEST.sourceRevision, 'worktree');
   assert.match(artifacts.TBC_AMM_ARTIFACT_MANIFEST.sourceBaseCommit, /^[0-9a-f]{40}$/);
-  assert.deepEqual(artifacts.TBC_AMM_ARTIFACT_MANIFEST.sourceChanges, ['src/pool_hash_lock.ct']);
+  assert.deepEqual(artifacts.TBC_AMM_ARTIFACT_MANIFEST.sourceChanges, ['src/pool.ct', 'src/pool_hash_lock.ct']);
   for (const name of ['pool', 'pool_hash_lock', 'tbc20-lp', 'tbc20-lp-locktime']) {
     const artifact = artifacts.getTbcAmmArtifact(name);
     const manifest = artifacts.TBC_AMM_ARTIFACT_MANIFEST.artifacts[name];
@@ -101,7 +103,9 @@ test('template parser rejects changed body, inconsistent constructors, noncanoni
   mutations.push(Buffer.from(hex.replace(member, member.replace('14' + canonical[0], '4c14' + canonical[0])), 'hex'));
   mutations.push(Buffer.from(hex.replace(member, member.replace('14' + canonical[0], '14' + canonical[1])), 'hex'));
   mutations.push(Buffer.from(hex.replace(member, member + '51'), 'hex'));
-  mutations.push(Buffer.from(hex.replace('ad516a09504f4f4c434f444532', '75516a09504f4f4c434f444532'), 'hex'));
+  const authorizationEnd = hex.lastIndexOf('ad516a');
+  assert(authorizationEnd >= 0, 'controller template ends its authorization with CHECKSIGVERIFY');
+  mutations.push(Buffer.from(hex.slice(0, authorizationEnd) + '75516a' + hex.slice(authorizationEnd + 6), 'hex'));
   for (const bytes of mutations) assert.throws(() => artifacts.parsePoolCode(bytes), /supported canonical/);
   assert.throws(() => artifacts.instantiatePoolCode({ ...params, tbcFeeScriptHash: Buffer.alloc(20) }), /32 bytes/);
   for (const size of [0, 60, 128, 1.5]) assert.throws(() => artifacts.instantiatePoolCode({ ...params, ftTapeSize: size }));
@@ -143,12 +147,12 @@ for (let count = 1; count <= 5; count++) {
   });
 }
 
-test('143-byte Tape offsets, flags, display txid and uint16LE fee are exact', () => {
+test('168-byte Tape offsets, fee address, flags, display txid and four uint16LE fees are exact', () => {
   for (const locked of [false, true]) for (const timed of [false, true]) {
     const input = fields(locked, timed);
     const encoded = tape.encodePoolTape(input);
-    assert.equal(encoded.length, 143);
-    assert.equal(encoded.subarray(0, 4).toString('hex'), '006a4c82');
+    assert.equal(encoded.length, 168);
+    assert.equal(encoded.subarray(0, 4).toString('hex'), '006a4c9b');
     assert.deepEqual(encoded.subarray(4, 36), input.ftLpPartialHash);
     assert.equal(encoded.subarray(36, 38).toString('hex'), '630a');
     assert.deepEqual(encoded.subarray(38, 70), input.ftAPartialHash);
@@ -157,16 +161,19 @@ test('143-byte Tape offsets, flags, display txid and uint16LE fee are exact', ()
     assert.equal(encoded.readBigUInt64LE(80), input.ftAAmount);
     assert.equal(encoded.readBigUInt64LE(88), input.tbcAmount);
     assert.equal(encoded.subarray(96, 128).toString('hex'), input.ftAContractId);
-    assert.equal(encoded.subarray(128, 131).toString('hex'), '230001');
-    assert.deepEqual([...encoded.subarray(131, 134)], [Number(locked), Number(timed), Number(locked)]);
-    assert.equal(encoded.subarray(134).toString('hex'), '08504f4f4c54415045');
+    assert.equal(encoded.subarray(128, 136).toString('hex'), '2301340245035604');
+    RATE_KEYS.forEach((key, i) => assert.equal(encoded.readUInt16LE(128 + 2 * i), input[key]));
+    assert.deepEqual(encoded.subarray(136, 156), input.feeAddress);
+    assert.deepEqual([...encoded.subarray(156, 159)], [Number(locked), Number(timed), Number(locked)]);
+    assert.equal(encoded.subarray(159).toString('hex'), '08504f4f4c54415045');
     const decoded = tape.decodePoolTape(encoded);
-    assert.equal(decoded.suffixData.length, 38);
+    assert.equal(decoded.suffixData.length, 63);
+    assert.deepEqual(decoded.feeAddress, input.feeAddress);
     assert.deepEqual(tape.encodePoolTape(decoded), encoded);
     const changed = tape.replacePoolTapeAmounts(encoded, { ftLpAmount: 10n, ftAAmount: 20n, tbcAmount: 30n });
     tape.assertPoolTapeConfigurationUnchanged(encoded, changed);
     assert.deepEqual(tape.decodePoolTape(changed).suffixData, decoded.suffixData);
-    const extraKeys = tape.replacePoolTapeAmounts(encoded, { ftLpAmount: 10n, ftAAmount: 20n, tbcAmount: 30n, serviceFeeRate: 0, ftAContractId: 'ff'.repeat(32) });
+    const extraKeys = tape.replacePoolTapeAmounts(encoded, { ftLpAmount: 10n, ftAAmount: 20n, tbcAmount: 30n, protocolFeeRate: 0, ftAContractId: 'ff'.repeat(32) });
     assert.deepEqual(extraKeys, changed);
   }
 });
@@ -178,26 +185,26 @@ test('Pool Tape uses push-only data after OP_FALSE OP_RETURN and rejects the obs
   assert.equal(script.chunks[0].opcodenum, tbc.Opcode.OP_FALSE);
   assert.equal(script.chunks[1].opcodenum, tbc.Opcode.OP_RETURN);
   assert.equal(script.chunks[2].opcodenum, tbc.Opcode.OP_PUSHDATA1);
-  assert.equal(script.chunks[2].buf.length, 130);
-  assert.deepEqual(script.chunks[2].buf, encoded.subarray(4, 134));
+  assert.equal(script.chunks[2].buf.length, 155);
+  assert.deepEqual(script.chunks[2].buf, encoded.subarray(4, 159));
   assert.equal(script.chunks[3].buf.toString('ascii'), 'POOLTAPE');
   const data = tbc.Script.fromBuffer(encoded.subarray(2));
   assert.equal(data.isPushOnly(), true);
   assert.equal(script.isSafeDataOut(), true);
   assert.deepEqual(tape.encodePoolTape(tape.decodePoolTape(script)), encoded);
   const obsolete = Buffer.concat([Buffer.from('006a82', 'hex'), encoded.subarray(4)]);
-  assert.equal(obsolete.length, 142);
-  assert.throws(() => tape.decodePoolTape(obsolete), /143 bytes/);
+  assert.equal(obsolete.length, 167);
+  assert.throws(() => tape.decodePoolTape(obsolete), /168 bytes/);
   // OP_PUSHDATA2 is push-only but still fails the exact canonical contract header.
-  const nonminimal = Buffer.concat([Buffer.from('006a4d8200', 'hex'), encoded.subarray(4)]);
+  const nonminimal = Buffer.concat([Buffer.from('006a4d9b00', 'hex'), encoded.subarray(4)]);
   assert.equal(tbc.Script.fromBuffer(nonminimal.subarray(2)).isPushOnly(), true);
   assert.throws(() => tape.decodePoolTape(nonminimal), /canonical/);
 });
 
 test('Tape parser rejects truncation, padding, invalid headers, invalid flags and signed high-bit amounts', () => {
   const encoded = tape.encodePoolTape(fields());
-  const mutants = [encoded.subarray(0, 142), Buffer.concat([encoded, Buffer.from([0])])];
-  for (const [offset, value] of [[2, 0x82], [3, 0x81], [131, 2], [132, 2], [133, 1], [134, 9], [36, 0], [37, 0]]) {
+  const mutants = [encoded.subarray(0, 167), Buffer.concat([encoded, Buffer.from([0])])];
+  for (const [offset, value] of [[2, 0x9b], [3, 0x9a], [156, 2], [157, 2], [158, 1], [160, 0x51], [36, 0], [37, 0]]) {
     const bytes = Buffer.from(encoded); bytes[offset] = value;
     // An individual valid code-size change is not a framing violation.
     if (offset === 36 || offset === 37) bytes[36] = bytes[37] = 0;
@@ -207,19 +214,26 @@ test('Tape parser rejects truncation, padding, invalid headers, invalid flags an
   for (const bytes of mutants) assert.throws(() => tape.decodePoolTape(bytes));
   assert.throws(() => tape.encodePoolTape({ ...fields(), ftAAmount: -1n }));
   assert.throws(() => tape.encodePoolTape({ ...fields(), tbcAmount: 1n << 63n }));
-  const changedConfig = tape.encodePoolTape({ ...fields(), serviceFeeRate: 135 });
-  assert.throws(() => tape.assertPoolTapeConfigurationUnchanged(encoded, changedConfig), /cannot change/);
+  for (const invalid of [undefined, Buffer.alloc(19), Buffer.alloc(21), '33'.repeat(20)]) {
+    assert.throws(() => tape.encodePoolTape({ ...fields(), feeAddress: invalid }));
+  }
+  const changedFeeAddress = tape.encodePoolTape({ ...fields(), feeAddress: Buffer.alloc(20, 0x34) });
+  assert.throws(() => tape.assertPoolTapeConfigurationUnchanged(encoded, changedFeeAddress), /cannot change/);
+  for (const key of RATE_KEYS) {
+    const changedConfig = tape.encodePoolTape({ ...fields(), [key]: fields()[key] + 1 });
+    assert.throws(() => tape.assertPoolTapeConfigurationUnchanged(encoded, changedConfig), /cannot change/);
+  }
 });
 
 test('all Pool variants reject extra bytes between the state and marker even with valid framing at both ends', () => {
   for (const locked of [false, true]) for (const timed of [false, true]) {
     const encoded = tape.encodePoolTape(fields(locked, timed));
-    const padded = Buffer.concat([encoded.subarray(0, 134), Buffer.from([0]), encoded.subarray(134)]);
-    assert.equal(padded.length, 144);
-    assert.deepEqual(padded.subarray(0, 134), encoded.subarray(0, 134));
+    const padded = Buffer.concat([encoded.subarray(0, 159), Buffer.from([0]), encoded.subarray(159)]);
+    assert.equal(padded.length, 169);
+    assert.deepEqual(padded.subarray(0, 159), encoded.subarray(0, 159));
     assert.deepEqual(padded.subarray(-9), encoded.subarray(-9));
-    assert.throws(() => tape.decodePoolTape(padded), /exactly 143 bytes/);
-    assert.throws(() => tape.decodePoolTape(tbc.Script.fromBuffer(padded)), /exactly 143 bytes/);
+    assert.throws(() => tape.decodePoolTape(padded), /exactly 168 bytes/);
+    assert.throws(() => tape.decodePoolTape(tbc.Script.fromBuffer(padded)), /exactly 168 bytes/);
   }
 });
 
@@ -356,9 +370,9 @@ test('RemoveLP quotes reject sub-10-sat payouts, including otherwise valid tiny 
 
 test('SwapTBC quotes reject 9 sat at the dust guard but allow 10 sat through to the retained-fee guard', () => {
   const state = { ftLpAmount: 100n, ftAAmount: 100n, tbcAmount: 100n, poolValue: 1600n };
-  assert.throws(() => math.quoteSwapTBC(state, 10n, fees.resolveSwapFeePolicy()), /at least 10 sat/);
+  assert.throws(() => math.quoteSwapTBC(state, 10n, feePolicy()), /at least 10 sat/);
   // A 10-sat payout satisfies dust; this tiny default-plan quote still retains no fee.
-  assert.throws(() => math.quoteSwapTBC(state, 12n, fees.resolveSwapFeePolicy()), /strictly positive retained pool fee/);
+  assert.throws(() => math.quoteSwapTBC(state, 12n, feePolicy()), /strictly positive retained pool fee/);
 });
 
 test('BigInt quotes never lose precision above Number.MAX_SAFE_INTEGER and reject 2^63 overflow', () => {
@@ -375,7 +389,7 @@ test('BigInt quotes never lose precision above Number.MAX_SAFE_INTEGER and rejec
 });
 
 test('Swap quotes floor the amount paid out, preserve fee bases and enforce contract strictness', () => {
-  const policy = fees.resolveSwapFeePolicy();
+  const policy = feePolicy();
   const outFt = math.quoteSwapFT(funded, 1000000n, policy);
   assert.equal(outFt.effectiveTbcIncrementSat, 996500n);
   assert.equal(outFt.poolValueIncrementSat, 999000n);
@@ -397,7 +411,7 @@ test('Swap quotes floor the amount paid out, preserve fee bases and enforce cont
 });
 
 test('Swap rounding cannot buy a whole expensive FT raw unit with a sub-unit payment', () => {
-  const policy = fees.resolveSwapFeePolicy();
+  const policy = feePolicy();
   const expensiveFt = { ftLpAmount: 1000000n, ftAAmount: 10n, tbcAmount: 1000000n, poolValue: 1001500n };
   assert.throws(() => math.quoteSwapFT(expensiveFt, 1000n, policy), /FT output.*positive/);
   const tinyTbc = { ftLpAmount: 1000000n, ftAAmount: 1000000n, tbcAmount: 10n, poolValue: 1510n };
@@ -409,7 +423,7 @@ test('both Swap directions preserve pricing k and account for retained fees usin
     { ftLpAmount: 1000000000000n, ftAAmount: 2000000000000n,
       tbcAmount: 1000000000000n, poolValue: 1000000009999n }];
   for (const state of states) for (let plan = 1; plan <= 6; plan++) {
-    const policy = fees.resolveSwapFeePolicy(plan);
+    const policy = feePolicy(plan);
     for (const input of [10000n, 20000n, 1000000n, state.tbcAmount / 3n]) {
       for (const direction of ['FT', 'TBC']) {
         const q = direction === 'FT' ? math.quoteSwapFT(state, input, policy) : math.quoteSwapTBC(state, input, policy);
@@ -426,7 +440,7 @@ test('both Swap directions preserve pricing k and account for retained fees usin
 });
 
 test('Swap and RemoveLP reject invalid amounts and resulting signed-63-bit overflow', () => {
-  const policy = fees.resolveSwapFeePolicy();
+  const policy = feePolicy();
   for (const amount of [-1n, 0n, 1n << 63n]) {
     assert.throws(() => math.quoteRemoveLP(funded, amount));
     assert.throws(() => math.quoteSwapFT(funded, amount, policy));
@@ -440,9 +454,9 @@ test('Swap and RemoveLP reject invalid amounts and resulting signed-63-bit overf
     tape.TBC_AMM_MAX_AMOUNT / 2n, policy), /2\^63/);
 });
 
-test('six immutable fee plans use the expected rates and integer fee decomposition', () => {
+test('six explicit test fee configurations preserve integer fee decomposition', () => {
   for (let plan = 1; plan <= 6; plan++) {
-    const policy = fees.resolveSwapFeePolicy(plan);
+    const policy = feePolicy(plan);
     const totalRate = [35n, 35n, 135n, 335n, 535n, 330n][plan - 1];
     const lpRate = plan === 1 ? 25n : plan === 6 ? 200n : 5n;
     assert(Object.isFrozen(policy));
@@ -466,15 +480,16 @@ test('six immutable fee plans use the expected rates and integer fee decompositi
       assert.equal(result.totalFeeSat, base * totalRate / 10000n);
       assert.equal(result.netAmountSat + result.poolFeeRetainedSat + result.serviceFeePaidSat, base);
     }
-    assert.throws(() => fees.resolveSwapFeePolicy(plan, policy.totalFeeBps + 1));
+    assert.deepEqual(ratesOnly(policy), ratesOnly(feeConfig(plan)));
+    assert.equal(policy.serviceFeeAddress, feeConfig(plan).feeAddress);
+    assert.equal(Object.hasOwn(policy, 'lpPlan'), false);
     assert.throws(() => fees.calculateSwapFees(100n, { ...policy, servicePayoutThresholdSat: 42n }));
   }
-  assert.throws(() => fees.resolveSwapFeePolicy(0));
-  assert.throws(() => fees.resolveSwapFeePolicy(7));
+
 });
 
 test('service fee floor-difference, payout threshold 9/10 and fixed output placeholder are preserved', () => {
-  const policy = fees.resolveSwapFeePolicy();
+  const policy = feePolicy();
   const recipient = fees.deriveFeeRecipient(policy.serviceFeeAddress);
   const sample = fees.calculateSwapFees(399n, policy);
   assert.equal(sample.serviceFeeAccruedSat, 1n);
@@ -491,7 +506,7 @@ test('service fee floor-difference, payout threshold 9/10 and fixed output place
 });
 
 test('fee recipient is full P2PKH SHA256, never the 20-byte address hash', () => {
-  const policy = fees.resolveSwapFeePolicy();
+  const policy = feePolicy();
   const recipient = fees.deriveFeeRecipient(policy.serviceFeeAddress);
   assert.equal(recipient.feePubKeyHash20.toString('hex'), '1eacc275e83741a10d19f139e191d1fe360055e8');
   assert.equal(recipient.feeP2pkhScript25.toHex(), '76a9141eacc275e83741a10d19f139e191d1fe360055e888ac');
@@ -499,7 +514,68 @@ test('fee recipient is full P2PKH SHA256, never the 20-byte address hash', () =>
   fees.assertPoolFeeRecipient(recipient.feeScriptHash32, policy);
   for (const wrong of [recipient.feePubKeyHash20, tbc.crypto.Hash.sha256(recipient.feePubKeyHash20), Buffer.alloc(32)]) assert.throws(() => fees.assertPoolFeeRecipient(wrong, policy));
   for (let plan = 1; plan <= 6; plan++) {
-    const selected = fees.resolveSwapFeePolicy(plan);
+    const selected = feePolicy(plan);
     assert.equal(fees.deriveFeeRecipient(selected.serviceFeeAddress).feeP2pkhScript25.toBuffer().length, 25);
   }
+});
+
+
+test('Tape rates accept uint16 endpoints independently of fee-policy total limits', () => {
+  for (const key of RATE_KEYS) {
+    for (const value of [0, 65535]) {
+      const decoded = tape.decodePoolTape(tape.encodePoolTape({ ...fields(), [key]: value }));
+      assert.equal(decoded[key], value);
+    }
+    for (const value of [-1, 65536, 1.5, NaN, Infinity, undefined]) {
+      assert.throws(() => tape.encodePoolTape({ ...fields(), [key]: value }));
+    }
+  }
+});
+
+test('custom four-component policy accepts an explicit recipient and owns an immutable snapshot', () => {
+  const input = ratesOnly(CUSTOM_FEE_CONFIG);
+  const policy = fees.resolveSwapFeePolicy(input, CUSTOM_FEE_CONFIG.feeAddress);
+  assert.equal(policy.totalFeeBps, 135);
+  assert.equal(policy.lpFeeBps, 5);
+  assert.equal(policy.serviceFeeAddress, CUSTOM_FEE_CONFIG.feeAddress);
+  assert.deepEqual(ratesOnly(policy), input);
+  assert.equal(Object.hasOwn(policy, 'lpPlan'), false);
+  assert(Object.isFrozen(policy));
+  input.protocolFeeRate++;
+  assert.equal(policy.protocolFeeRate, 32);
+  assert.throws(() => { policy.taxFeeRate++; }, TypeError);
+  const recipient = fees.deriveFeeRecipient(CUSTOM_FEE_CONFIG.feeAddress);
+  fees.assertPoolFeeRecipient(recipient.feeScriptHash32, policy);
+  assert.throws(() => fees.assertPoolFeeRecipient(fees.deriveFeeRecipient(DEFAULT_FEE_CONFIG.feeAddress).feeScriptHash32, policy));
+  const base = 1999n;
+  const result = fees.calculateSwapFees(base, policy);
+  assert.equal(result.totalFeeSat, base * 135n / 10000n);
+  assert.equal(result.lpFeeSat, base * 5n / 10000n);
+  assert.equal(result.serviceFeeAccruedSat, result.totalFeeSat - result.lpFeeSat);
+  for (const direction of ['FT', 'TBC']) {
+    const quote = direction === 'FT' ? math.quoteSwapFT(funded, 1000000n, policy)
+      : math.quoteSwapTBC(funded, 1000000n, policy);
+    assert.equal(quote.fees.totalFeeSat, quote.fees.baseTbcSat * 135n / 10000n);
+    assert.equal(quote.fees.lpFeeSat, quote.fees.baseTbcSat * 5n / 10000n);
+    assert(quote.nextState.ftAAmount * quote.nextState.tbcAmount >= funded.ftAAmount * funded.tbcAmount);
+  }
+});
+
+test('fee policy requires four uint16 rates, a total below 10000 and an explicit P2PKH recipient', () => {
+  const zero = Object.fromEntries(RATE_KEYS.map(key => [key, 0]));
+  assert.equal(fees.resolveSwapFeePolicy(zero, CUSTOM_FEE_CONFIG.feeAddress).totalFeeBps, 0);
+  assert.equal(fees.resolveSwapFeePolicy({ ...zero, lpFeeRate: 9999 }, CUSTOM_FEE_CONFIG.feeAddress).totalFeeBps, 9999);
+  for (const key of RATE_KEYS) {
+    for (const value of [-1, 1.5, NaN, Infinity, 65536, undefined]) {
+      assert.throws(() => fees.resolveSwapFeePolicy({ ...zero, [key]: value }, CUSTOM_FEE_CONFIG.feeAddress));
+    }
+    assert.throws(() => fees.resolveSwapFeePolicy({ ...zero, [key]: 65535 }, CUSTOM_FEE_CONFIG.feeAddress));
+  }
+  assert.throws(() => fees.resolveSwapFeePolicy({ lpFeeRate: 2500, taxFeeRate: 2500,
+    serviceProviderFeeRate: 2500, protocolFeeRate: 2500 }, CUSTOM_FEE_CONFIG.feeAddress));
+  for (const address of [undefined, '', 'invalid', '3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy']) {
+    assert.throws(() => fees.resolveSwapFeePolicy(ratesOnly(CUSTOM_FEE_CONFIG), address));
+  }
+  for (const rates of [undefined, 1, null]) assert.throws(() => fees.resolveSwapFeePolicy(rates, CUSTOM_FEE_CONFIG.feeAddress));
+  assert.equal(Object.hasOwn(fees, 'TBC_AMM_SWAP_FEE_POLICIES'), false);
 });

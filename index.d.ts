@@ -38,7 +38,8 @@ export function detectNFTVersion(codeScript: ContractCodeScript): NFTVersionInfo
 export class TBCAMM {
   constructor(options: TBCAMMConfig);
   readonly tapeSize: number;
-  static fromPool(poolTx: Transaction, ftGenesisTx: Transaction): TBCAMM;
+  /** Recovers the fee address from Tape; an optional address must match Tape and Pool Code. */
+  static fromPool(poolTx: Transaction, ftGenesisTx: Transaction, feeAddress?: string): TBCAMM;
   readPoolState(poolTx: Transaction): TBCAMMState;
   quoteAddLP(
     poolTx: Transaction,
@@ -88,13 +89,13 @@ export type PoolAuthorization =
       readonly controllerPubKeyHashes: readonly string[];
     };
 
-export interface TBCAMMConfig {
+export interface TBCAMMConfig extends PoolFeeRates {
   /** Canonical TBC20 Standard genesis transaction with Code/Tape at vout 0/1. */
   ftGenesisTx: Transaction;
   authorization?: PoolAuthorization;
   lp?: { kind: "plain" | "timelocked" };
-  lpPlan?: number;
-  serviceFeeRate?: number;
+  /** Single P2PKH fee recipient; Tape stores its public-key hash and Code its script hash. */
+  feeAddress: string;
 }
 
 // Signing and input references.
@@ -389,16 +390,23 @@ export interface PoolTapeAmounts {
   readonly tbcAmount: bigint;
 }
 
-export interface PoolTapeFields extends PoolTapeAmounts {
+/** Independent basis-point rates, each encoded as uint16LE in Pool Tape. */
+export interface PoolFeeRates {
+  readonly lpFeeRate: number;
+  readonly taxFeeRate: number;
+  readonly serviceProviderFeeRate: number;
+  readonly protocolFeeRate: number;
+}
+
+export interface PoolTapeFields extends PoolTapeAmounts, PoolFeeRates {
   readonly ftLpPartialHash: Buffer;
   readonly ftLpCodeSize: number;
   readonly ftAPartialHash: Buffer;
   readonly ftACodeSize: number;
   /** Display txid byte order, not reversed outpoint encoding. */
   readonly ftAContractId: string;
-  /** Total Swap fee rate, despite the legacy field name. */
-  readonly serviceFeeRate: number;
-  readonly lpPlan: number;
+  /** fee_address: the 20-byte P2PKH public-key hash stored after protocolFeeRate. */
+  readonly feeAddress: Buffer;
   readonly withSwapHashLock: boolean;
   readonly withLpLocktime: boolean;
   readonly withLpHashLock: boolean;
@@ -416,12 +424,12 @@ export interface DecodedPoolTape extends PoolTapeFields {
 
 export function decodePoolTape(tape: Buffer | Script): DecodedPoolTape;
 
-export type TBCAMMFeePlan = 1 | 2 | 3 | 4 | 5 | 6;
-
-export interface SwapFeePolicy {
-  readonly lpPlan: TBCAMMFeePlan;
+export interface SwapFeePolicy extends PoolFeeRates {
+  /** Sum of the four rates; operational policies require a total below 10000. */
   readonly totalFeeBps: number;
+  /** Equal to lpFeeRate. */
   readonly lpFeeBps: number;
+  /** Combined recipient of tax, service provider and protocol fees. */
   readonly serviceFeeAddress: string;
   readonly servicePayoutThresholdSat: 10n;
 }
@@ -445,8 +453,8 @@ export interface FeeRecipient {
 }
 
 export function resolveSwapFeePolicy(
-  lpPlan?: number,
-  serviceFeeRate?: number,
+  rates: PoolFeeRates,
+  feeAddress: string,
 ): SwapFeePolicy;
 export function calculateSwapFees(
   baseTbcSat: bigint,
@@ -565,6 +573,7 @@ export interface TBCAMMInfo {
   tape: DecodedPoolTape;
   authorization: PoolAuthorization;
   poolVersion: 3;
+  /** Combined fee recipient recovered from Tape and verified against Pool Code. */
   serviceProvider: string;
   currentContractTxid: string;
   currentContractVout: 0;

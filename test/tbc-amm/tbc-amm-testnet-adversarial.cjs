@@ -128,7 +128,7 @@ async function prepareSwapFTAdversarial({ validResult, common, localTransactions
   assert.equal(Boolean(common.controllerSigner), hashLocked, 'Controller signer must match Pool mode');
   const selected = cases ?? [...DEFAULT_CASES, ...(hashLocked && nonMemberSigner ? ['controller-nonmember'] : [])];
   assert(Array.isArray(selected) && selected.length > 0 && new Set(selected).size === selected.length);
-  const known = new Set([...DEFAULT_CASES, 'controller-nonmember']);
+  const known = new Set([...DEFAULT_CASES, 'controller-nonmember', 'protocol-fee-tamper']);
   for (const name of selected) assert(known.has(name), `unknown adversarial case ${name}`);
   const results = [];
   for (const name of selected) {
@@ -139,6 +139,11 @@ async function prepareSwapFTAdversarial({ validResult, common, localTransactions
       const state = decodePoolTape(tx.outputs[1].script);
       tx.outputs[1].setScript(tbc.Script.fromBuffer(replacePoolTapeAmounts(tx.outputs[1].script,
         { ...state, tbcAmount: state.tbcAmount + 1n })));
+    } else if (name === 'protocol-fee-tamper') {
+      const tape = Buffer.from(tx.outputs[1].script.toBuffer());
+      assert.equal(tape.length, 168);
+      tape[135] ^= 1; // High byte of protocolFeeRate, inside the extended immutable suffix.
+      tx.outputs[1].setScript(tbc.Script.fromBuffer(tape));
     } else if (name === 'ft-slot-misalignment') {
       const amounts = TBC20Standard.parseTape(tx.outputs[3].script).amounts.slice();
       assert(amounts[2] > 0n && amounts[1] === 0n);
@@ -185,4 +190,4 @@ async function prepareSwapFTAdversarial({ validResult, common, localTransactions
   return results;
 }
 
-module.exports = { prepareSwapFTAdversarial, SWAP_FT_ADVERSARIAL_CASES: Object.freeze([...DEFAULT_CASES, 'controller-nonmember']) };
+module.exports = { prepareSwapFTAdversarial, SWAP_FT_ADVERSARIAL_CASES: Object.freeze([...DEFAULT_CASES, 'controller-nonmember', 'protocol-fee-tamper']) };

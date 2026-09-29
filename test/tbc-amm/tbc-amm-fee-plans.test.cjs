@@ -1,5 +1,7 @@
 'use strict';
 
+const { RATE_KEYS, DEFAULT_FEE_CONFIG, CUSTOM_FEE_CONFIG, ratesOnly } = require('./fee-fixtures.cjs');
+
 // CI-only, entirely offline. The synthetic funding parent is the sole trusted
 // boundary. Keys are public fixture scalars, never a deployment wallet. Every
 // descendant is signed and executed against the actual frozen contract scripts.
@@ -59,12 +61,12 @@ function fixture(tapeSize, nonce) {
     funding: { parentTx: root, outputIndex: 1, signer: signers.funding } };
 }
 
-for (let lpPlan = 1; lpPlan <= 6; lpPlan += 1) {
-  const tapeSize = [61, 66, 127][(lpPlan - 1) % 3];
-  test(`offline production fee lane: plan ${lpPlan}, Tape ${tapeSize}, eight real-input transactions`,
+for (let feeCase = 1; feeCase <= 6; feeCase += 1) {
+  const tapeSize = [61, 66, 127][(feeCase - 1) % 3];
+  test(`offline production fee lane: plan ${feeCase}, Tape ${tapeSize}, eight real-input transactions`,
     { concurrency: false }, () => quiet(async () => {
-      const f = fixture(tapeSize, lpPlan), committed = [];
-      const result = await runFeePlan({ lane: 11 + lpPlan, lpPlan, tapeSize,
+      const f = fixture(tapeSize, feeCase), committed = [];
+      const result = await runFeePlan({ lane: 11 + feeCase, feeCase, tapeSize,
         ftGenesisTx: f.ftGenesisTx, userFT: f.userFT, funding: f.funding,
         signers: f.signers, localTransactions: f.chain,
         commit: async (candidate, label) => {
@@ -85,7 +87,7 @@ for (let lpPlan = 1; lpPlan <= 6; lpPlan += 1) {
       ]);
       // Both outputs now round down, so the minimum valid two-way input is
       // slightly larger than under the former reserve-floor formula.
-      assert.equal(result.smallInputTbcSat, [288n, 288n, 83n, 85n, 89n, 85n][lpPlan - 1]);
+      assert.equal(result.smallInputTbcSat, [288n, 288n, 83n, 85n, 89n, 85n][feeCase - 1]);
       assert.equal(result.totals.initialFTBalance, 2_000_000_000n);
       assert.equal(result.totals.recoveredFTBalance, 2_000_000_000n);
       assert.equal(result.totals.poolCodeLockedSat, 1500n);
@@ -103,7 +105,7 @@ test('fee lane stops without registering the rejected transaction when commit re
   { concurrency: false }, () => quiet(async () => {
     const f = fixture(61, 70), originalSize = f.chain.size;
     let attempts = 0, rejectedTxid;
-    await assert.rejects(runFeePlan({ lane: 12, lpPlan: 1, tapeSize: 61,
+    await assert.rejects(runFeePlan({ lane: 12, feeCase: 1, tapeSize: 61,
       ftGenesisTx: f.ftGenesisTx, userFT: f.userFT, funding: f.funding,
       signers: f.signers, localTransactions: f.chain,
       commit: async result => {
@@ -125,8 +127,30 @@ for (const controllerCount of [0, 5]) {
       const f = fixture(66, 100 + controllerCount);
       const authorization = controllerCount ? { kind: 'controller', controllerPubKeyHashes: f.signers.controllers
         .map(signer => tbc.crypto.Hash.sha256ripemd160(signer.publicKey).toString('hex')) } : { kind: 'public' };
-      const pool = new TBCAMM({ ftGenesisTx: f.ftGenesisTx, authorization, lp: { kind: 'plain' }, lpPlan: 1 });
+      const configuration = { ftGenesisTx: f.ftGenesisTx, authorization, lp: { kind: 'plain' }, ...CUSTOM_FEE_CONFIG };
+      const pool = new TBCAMM(configuration);
+      configuration.protocolFeeRate++; // Later caller changes must not alter the pool configuration.
       const minted = await pool.mintTbcAmm({ funding: f.funding });
+      assert.deepEqual(ratesOnly(minted.nextState.tape), ratesOnly(CUSTOM_FEE_CONFIG));
+      const restored = TBCAMM.fromPool(minted.transaction, f.ftGenesisTx);
+      assert.deepEqual(ratesOnly(restored.readPoolState(minted.transaction).tape), ratesOnly(CUSTOM_FEE_CONFIG));
+      assert.deepEqual(restored.readPoolState(minted.transaction).tape.feeAddress,
+        tbc.Address.fromString(CUSTOM_FEE_CONFIG.feeAddress).hashBuffer);
+      assert.doesNotThrow(() => TBCAMM.fromPool(minted.transaction, f.ftGenesisTx, CUSTOM_FEE_CONFIG.feeAddress));
+      const wrongFeeTape = new tbc.Transaction(minted.txraw);
+      const wrongFeeBytes = wrongFeeTape.outputs[1].script.toBuffer();
+      wrongFeeBytes[136] ^= 1;
+      wrongFeeTape.outputs[1].setScript(tbc.Script.fromBuffer(wrongFeeBytes));
+      assert.throws(() => TBCAMM.fromPool(wrongFeeTape, f.ftGenesisTx));
+      assert.throws(() => pool.readPoolState(wrongFeeTape));
+      assert.throws(() => TBCAMM.fromPool(minted.transaction, f.ftGenesisTx, DEFAULT_FEE_CONFIG.feeAddress));
+      for (const [index, key] of RATE_KEYS.entries()) {
+        const changed = new tbc.Transaction(minted.txraw);
+        const bytes = changed.outputs[1].script.toBuffer();
+        bytes.writeUInt16LE(CUSTOM_FEE_CONFIG[key] + 1, 128 + 2 * index);
+        changed.outputs[1].setScript(tbc.Script.fromBuffer(bytes));
+        assert.throws(() => pool.readPoolState(changed), /fee configuration mismatch/);
+      }
       for (const tx of minted.transactions) f.chain.set(tx.id, tx);
       const fundingFrom = result => ({ parentTx: result.transaction, outputIndex: result.changeVout, signer: f.signers.funding });
       const poolFtFrom = result => ({ parentTx: result.transaction,
@@ -142,6 +166,15 @@ for (const controllerCount of [0, 5]) {
         poolFT: poolFtFrom(added), funding: fundingFrom(added), ...auth };
       const valid = await pool.swapFT({ ...common, inputTbcSat: 100_000n,
         receiverAddress: addressOf(f.signers.owner), minFtOutRaw: 1n });
+      assert.equal(valid.quote.fees.totalFeeSat, valid.quote.fees.baseTbcSat * 135n / 10000n);
+      assert.equal(valid.quote.fees.lpFeeSat, valid.quote.fees.baseTbcSat * 5n / 10000n);
+      assert.equal(valid.transaction.outputs[4].script.toHex(), tbc.Script.buildPublicKeyHashOut(CUSTOM_FEE_CONFIG.feeAddress).toHex());
+      assert.deepEqual(ratesOnly(valid.nextState.tape), ratesOnly(CUSTOM_FEE_CONFIG));
+      assert.deepEqual(restored.quoteSwapFT(added.transaction, 100_000n), pool.quoteSwapFT(added.transaction, 100_000n));
+      const [protocolTamper] = await prepareSwapFTAdversarial({ validResult: valid, common,
+        localTransactions: f.chain, cases: ['protocol-fee-tamper'] });
+      assert.deepEqual(protocolTamper.validation.inputs.filter(input => !input.success).map(input => input.inputIndex), [0]);
+      assert.equal(protocolTamper.signaturesVerified, true);
       const originalRaw = valid.txraw, beforeCalls = f.calls.length, beforeChainSize = f.chain.size;
       const cases = await prepareSwapFTAdversarial({ validResult: valid, common,
         localTransactions: f.chain, nonMemberSigner: f.signers.owner });
@@ -174,3 +207,15 @@ for (const controllerCount of [0, 5]) {
       assert(cases.every(candidate => !f.chain.has(candidate.txid)));
     }));
 }
+
+
+test('TBCAMM construction requires each explicit fee and its P2PKH address', () => quiet(async () => {
+  const f = fixture(61, 180);
+  for (const key of [...RATE_KEYS, 'feeAddress']) {
+    const config = { ftGenesisTx: f.ftGenesisTx, ...CUSTOM_FEE_CONFIG };
+    delete config[key];
+    assert.throws(() => new TBCAMM(config));
+  }
+  assert.throws(() => new TBCAMM({ ftGenesisTx: f.ftGenesisTx, ...CUSTOM_FEE_CONFIG, protocolFeeRate: 9999 }));
+  assert.throws(() => new TBCAMM({ ftGenesisTx: f.ftGenesisTx, ...CUSTOM_FEE_CONFIG, feeAddress: '3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy' }));
+}));

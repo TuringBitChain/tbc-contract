@@ -35,7 +35,7 @@ npx tsc tbc-amm-examples.ts --target ES2022 --module Node16 --moduleResolution N
 node dist/tbc-amm-examples.js
 ```
 
-需要准备环境变量 `TBC_AMM_WIF`（示例中的资金、FT、LP 持有人私钥），以及 `tbc-amm-inputs.json`。白名单版本还需要 `TBC_AMM_CONTROLLER_WIF`。私钥仅从环境读取，不写入交易文件。
+需要准备环境变量 `TBC_AMM_WIF`（示例中的资金、FT、LP 持有人私钥）、`TBC_AMM_FEE_ADDRESS`（收取非 LP 费用的 P2PKH 地址），以及 `tbc-amm-inputs.json`。白名单版本还需要 `TBC_AMM_CONTROLLER_WIF`。私钥仅从环境读取，不写入交易文件。
 
 输入文件格式如下，尖括号内容须替换为真实数据：
 
@@ -97,7 +97,7 @@ import {
   validateTbcAmmTransaction,
 } from 'tbc-contract';
 import type {
-  PoolAuthorization, TBCAMMAssetInput, TBCAMMAssetOutput,
+  PoolAuthorization, PoolFeeRates, TBCAMMAssetInput, TBCAMMAssetOutput,
   TBCAMMBuildResult, TBCAMMFeePolicy, TBCAMMMintResult,
   TBCAMMOperationOptions, TBCAMMSignedInput, TBCAMMSigningIdentity,
   TBCAMMSigningRequest, TBCAMMSwapFTOptions,
@@ -254,7 +254,8 @@ function minimumOut(quotedRaw: bigint, slippageBps = 50n): bigint {
 ```ts
 function createPool(
   ftGenesisTx: tbc.Transaction, variant: Variant,
-  controllerPublicKeys: readonly (string | Buffer)[] = [], lpPlan = 1,
+  rates: PoolFeeRates, feeAddress: string,
+  controllerPublicKeys: readonly (string | Buffer)[] = [],
 ): TBCAMM {
   const controlled = variant === 'controller' || variant === 'controller-timelocked';
   const timelocked = variant === 'public-timelocked' || variant === 'controller-timelocked';
@@ -268,8 +269,8 @@ function createPool(
       }
     : { kind: 'public' };
   return new TBCAMM({
-    ftGenesisTx, authorization,
-    lp: { kind: timelocked ? 'timelocked' : 'plain' }, lpPlan,
+    ftGenesisTx, authorization, ...rates, feeAddress,
+    lp: { kind: timelocked ? 'timelocked' : 'plain' },
   });
 }
 ```
@@ -283,7 +284,7 @@ function createPool(
 
 白名单支持 1–5 个不同的完整 `HASH160(publicKey)`，每项为 20 字节、40 位 hex。SDK 复制排序后编码，不修改原数组。这是任意一个成员签名即可的 1-of-N 授权。`addLP/removeLP/swapFT/swapTBC` 需要 `controllerSigner`；`transferLP/unlockLP` 不消费 Pool，只需要 LP 持有人与资金输入签名。
 
-白名单写入 Pool Code，不在 Tape 中。Pool 配置、底层资产身份、白名单与 LP 模板在建池时确定，不能通过普通操作切换。`serviceFeeRate` 可省略；若提供，必须与 `lpPlan` 对应的总费率一致。
+白名单写入 Pool Code，不在 Tape 中。Pool 配置、底层资产身份、白名单与 LP 模板在建池时确定，不能通过普通操作切换。创建时必须显式提供 `lpFeeRate、taxFeeRate、serviceProviderFeeRate、protocolFeeRate` 四项费率与 `feeAddress`。四项均为非负整数、各自不超过 `65535`，用于建池和报价时总和必须小于 `10000`；费用计算见第 12 节。四项费率和收费地址的 20 字节公钥哈希写入 Tape，收费地址的完整 P2PKH 脚本 SHA256 写入 Code。合约验证两者一致，状态转换时保留地址。
 
 实例保存配置，不绑定唯一 Pool outpoint。同配置的多个池可以共用实例，应用仍应保存业务预期的 Pool Code hash 和最新 outpoint。
 
@@ -306,7 +307,9 @@ async function mintPool(
 }
 ```
 
-返回的 `transactions` 按 `Source → Genesis` 排序。Genesis 输出为 vout0 Pool Code（1500 sat）、vout1 Pool Tape（0 sat）、vout2 零余额池控 FT Code（500 sat）、vout3 FT Tape（0 sat），以及可选资金找零。此时没有 LP。
+返回的 `transactions` 按 `Source → Genesis` 排序。Genesis 只消费一个 P2PKH 资金输入，Pool Code 的 `originalUTXO` 绑定该 funding outpoint。建池不消费用户 TBC20；首次加池时再使用 `userFT` 注入代币。
+
+Genesis 输出为 vout0 Pool Code（1500 sat）、vout1 Pool Tape（0 sat）、vout2 零余额池控 FT Code（500 sat）、vout3 FT Tape（0 sat），以及可选 vout4 TBC 找零。此时没有 LP 或用户 FT 找零。
 
 ### 使用已选定的 mint root
 
@@ -585,11 +588,12 @@ async function unlockLP(
 
 ## 11. 恢复池与读取状态
 
-已经持有链上 Pool 交易时，使用 `fromPool` 从 Code/Tape 恢复配置，并校验底层资产与模板。应用仍须用自己保存的可信 Pool Code hash 核对业务身份。
+已经持有链上 Pool 交易时，使用 `fromPool(poolTx, ftGenesisTx)` 从 Code/Tape 恢复配置，并校验底层资产与模板。SDK 从 Tape 的 `feeAddress` 公钥哈希恢复收费 P2PKH 地址，再验证其完整脚本 SHA256 与 Code 中的承诺一致。可选第三参数 `feeAddress` 用于核对应用预期的收费地址；传入不匹配的地址会被拒绝。应用仍须用自己保存的可信 Pool Code hash 核对业务身份。
 
 ```ts
 function restoreAndInspectPool(
-  poolTx: tbc.Transaction, ftGenesisTx: tbc.Transaction, expectedPoolCodeHashHex: string,
+  poolTx: tbc.Transaction, ftGenesisTx: tbc.Transaction,
+  expectedPoolCodeHashHex: string,
 ): TBCAMM {
   const pool = TBCAMM.fromPool(poolTx, ftGenesisTx);
   const state = pool.readPoolState(poolTx);
@@ -601,7 +605,11 @@ function restoreAndInspectPool(
     outpoint: state.outpoint, snapshotHash: state.snapshotHash,
     poolValueSat: state.poolValue, redeemableTbcSat: state.poolValue - 1500n,
     pricingTbcSat: tape.tbcAmount, ftRaw: tape.ftAAmount, lpRaw: tape.ftLpAmount,
-    variant: tape.variant, lpPlan: tape.lpPlan, totalFeeBps: tape.serviceFeeRate,
+    variant: tape.variant,
+    lpFeeRate: tape.lpFeeRate, taxFeeRate: tape.taxFeeRate,
+    serviceProviderFeeRate: tape.serviceProviderFeeRate, protocolFeeRate: tape.protocolFeeRate,
+    feePubKeyHashHex: tape.feeAddress.toString('hex'),
+    totalFeeBps: tape.lpFeeRate + tape.taxFeeRate + tape.serviceProviderFeeRate + tape.protocolFeeRate,
     ftContractId: tape.ftAContractId,
     ftIdentity: tape.ftAPartialHash.toString('hex'), ftCodeSize: tape.ftACodeSize,
     lpIdentity: tape.ftLpPartialHash.toString('hex'), lpCodeSize: tape.ftLpCodeSize,
@@ -614,24 +622,37 @@ function restoreAndInspectPool(
 
 若从持久化数据恢复操作，需要同时恢复最新池交易、它的 vin0 父交易、当前池 FT 输出、用户资产/资金输出，以及相关祖先图。池 FT 的 vout 应保存自先前的 `layout`，或由可信索引器提供；不要假定它在每种操作后都位于 vout2。
 
-Pool Tape 严格为 143 字节：`006a4c82 + 连续130字节 + 08POOLTAPE`。金额是 8 字节小端，`serviceFeeRate` 为 uint16LE，布尔值为单字节 00/01，FT contractId 使用显示 txid 的字节顺序。单独解码 Tape 不能证明资产身份。
+`API.fetchTbcAmmInfo` 使用已取得的最新父交易 Code/Tape 校验池状态，直接从 Tape 读取四项费率及收费地址。SDK 验证收费地址的 P2PKH 脚本 SHA256 与 Code 一致后，将恢复的地址作为 `info.serviceProvider` 返回。索引器的 `service_provider` 即使缺省或仍为旧地址，也不会覆盖链上地址；旧 `service_fee_rate` 或 `lp_plan` 汇总同样不参与配置恢复。读取费率和地址不增加网络请求。
+
+SDK 输出的 Pool Tape 为 168 字节：`006a4c9b + 连续155字节 + 08POOLTAPE`。金额是 8 字节小端，四项费率各为 uint16LE，`feeAddress` 是 20 字节公钥哈希 Buffer，布尔值为单字节 00/01，FT contractId 使用显示 txid 的字节顺序。构造配置 `TBCAMMConfig.feeAddress` 仍使用 Base58 P2PKH 地址字符串。单独解码 Tape 不能证明资产身份。
+
+标记校验中，合约只验证末尾 8 字节 `POOLTAPE`，允许偏移 159 的字节取任意值。SDK 读取时与合约保持一致；后续编码和交易构造统一恢复为规范的 `08POOLTAPE`。长度、头部、末尾标记内容和其他字段校验保持严格。
+
+| 字段 | 完整 Tape 内偏移 | 字节数 |
+| --- | --- | --- |
+| 前缀 `006a4c9b` | 0 | 4 |
+| LP 身份、FT 身份 | 4、38 | 各 34 |
+| LP、FT、TBC 金额 | 72、80、88 | 各 8 |
+| `ftAContractId` | 96 | 32 |
+| `lpFeeRate` | 128 | 2 |
+| `taxFeeRate` | 130 | 2 |
+| `serviceProviderFeeRate` | 132 | 2 |
+| `protocolFeeRate` | 134 | 2 |
+| `feeAddress` / 合约 `fee_address` 公钥哈希 | 136 | 20 |
+| Swap 哈希锁、LP 锁仓、LP 哈希锁开关 | 156、157、158 | 各 1 |
+| `08POOLTAPE` | 159 | 9 |
+
+`suffixData` 是偏移 `96..158` 的 63 字节固定配置，状态转换时原样保留。Tape 编解码允许每个费率覆盖完整 `0..65535` 范围；总和小于 `10000` 是建池和报价的费用政策约束，不是 uint16LE 的编码上限。
 
 ## 12. 手续费
 
-Swap 费用与矿工费分别计算。Tape 的 `serviceFeeRate` 表示总 Swap 费率，单位为万分比；计划和收款方在创建池时确定。
-
-| lpPlan | 总费率（bps） | LP 费率（bps） |
-| --- | --- | --- |
-| 1 | 35 | 25 |
-| 2 | 35 | 5 |
-| 3 | 135 | 5 |
-| 4 | 335 | 5 |
-| 5 | 535 | 5 |
-| 6 | 330 | 200 |
+Swap 费用与矿工费分别计算。四项费率单位均为万分比（bps）：`lpFeeRate` 是留给 LP 的份额，`taxFeeRate、serviceProviderFeeRate、protocolFeeRate` 是其余三项份额。总费率为四项之和，LP 费率直接使用 `lpFeeRate`。三项非 LP 费用合并成一个费用输出，由建池时明确指定的 `feeAddress` 收取，不生成三个分别付款的输出。
 
 ```ts
-function inspectFees(baseTbcSat = 1_000_000n, lpPlan = 1): void {
-  const policy = resolveSwapFeePolicy(lpPlan);
+function inspectFees(
+  rates: PoolFeeRates, feeAddress: string, baseTbcSat = 1_000_000n,
+): void {
+  const policy = resolveSwapFeePolicy(rates, feeAddress);
   const fees = calculateSwapFees(baseTbcSat, policy);
   const recipient = deriveFeeRecipient(policy.serviceFeeAddress);
   console.log(json({ policy, fees,
@@ -642,11 +663,11 @@ function inspectFees(baseTbcSat = 1_000_000n, lpPlan = 1): void {
 }
 ```
 
-以计划 1、基数 `1_000_000n` 为例，总费为 `3500n`，LP 费为 `2500n`，服务方实付 `1000n`，留池费用 `2500n`。`swapFT` 用用户兑换 TBC 本金作为基数；`swapTBC` 用理论换出 TBC 作为基数。总费和 LP 费各自向下取整，再相减得服务方份额。
+例如明确配置 `lpFeeRate=25、taxFeeRate=5、serviceProviderFeeRate=3、protocolFeeRate=2`，总费率为 `35`。基数 `1_000_000n` 时，总费为 `3500n`，LP 费为 `2500n`，收费地址实收 `1000n`，留池费用 `2500n`。`swapFT` 用用户兑换 TBC 本金作为基数；`swapTBC` 用理论换出 TBC 作为基数。总费和 LP 费各自向下取整，再相减得非 LP 总份额：`floor(base × total / 10000) − floor(base × lp / 10000)`。不要将三项非 LP 费用分别取整后相加。
 
-服务方份额达到 10 sat 才支付；不足 10 sat 时留在池中，用户仍承担完整 Swap 费用。服务费 vout 固定：`swapFT` 为 4，`swapTBC` 为 3。实付为 0 时仍保留 `0 sat + OP_FALSE OP_RETURN` 输出。留池部分不属于矿工费，也不是服务方的独立待领余额。
+非 LP 总份额达到 10 sat 才支付；不足 10 sat 时留在池中，用户仍承担完整 Swap 费用。费用 vout 固定：`swapFT` 为 4，`swapTBC` 为 3。实付为 0 时仍保留 `0 sat + OP_FALSE OP_RETURN` 输出。留池部分不属于矿工费，也不是收费方的独立待领余额。返回值中的 `serviceFeeAccruedSat、serviceFeePaidSat、serviceFeeRetainedSat` 均表示合并后的非 LP 费用，而非只表示 `serviceProviderFeeRate` 对应的份额。
 
-费用收款绑定使用完整 25 字节 P2PKH 锁脚本的 SHA256（32 字节），不等同于地址公钥哈希。费用计划表是 **SDK 构造政策**；合约绑定费用输出位置、收款脚本及留池差额等条件，不强制核对整张费率表或正服务费输出的 10 sat 门槛。
+费用收款绑定使用完整 25 字节 P2PKH 锁脚本的 SHA256（32 字节），不等同于地址公钥哈希。四项费率的计算与分配是 **SDK 构造政策**；合约保持 Tape 配置不变，并绑定费用输出位置、收款脚本及留池差额等条件，不直接按四项费率计算收费，也不强制正费用输出的 10 sat 门槛。即使费率总和合法，报价取整后留池差额为零仍会被拒绝，因此零费率配置不保证可以兑换。
 
 矿工费可通过 `feePolicy` 配置，默认 `80n sat/KB`、最低 `80n sat`、找零门槛 `10n sat`。不足找零门槛的余额并入矿工费；门槛可提高，不能低于 10 sat。SDK 先按最大签名长度固定费用和输出，再收集签名。
 
@@ -819,7 +840,12 @@ async function main(): Promise<void> {
   const variants: Variant[] = ['public', 'public-timelocked', 'controller', 'controller-timelocked'];
   if (!variants.includes(variantValue as Variant)) throw new Error('不支持的 TBC_AMM_VARIANT');
   const variant = variantValue as Variant;
-  const pool = createPool(ftGenesisTx, variant,
+  const feeAddress = process.env.TBC_AMM_FEE_ADDRESS;
+  if (!feeAddress) throw new Error('缺少 TBC_AMM_FEE_ADDRESS');
+  const rates: PoolFeeRates = {
+    lpFeeRate: 25, taxFeeRate: 5, serviceProviderFeeRate: 3, protocolFeeRate: 2,
+  };
+  const pool = createPool(ftGenesisTx, variant, rates, feeAddress,
     ctx.controllerSigner ? [ctx.controllerSigner.publicKey] : []);
   const minted = await mintPool(ctx, pool, funding);
   const ordered: tbc.Transaction[] = [...minted.transactions];
@@ -861,7 +887,7 @@ async function main(): Promise<void> {
     inspectLP(remainder, poolCodeHash).tape.balance, '11-remove-all'));
 
   restoreAndInspectPool(all.transaction, ftGenesisTx, poolCodeHash.toString('hex'));
-  inspectFees();
+  inspectFees(rates, feeAddress);
   validateRaw(ctx, all.txraw);
   writeFileSync('tbc-amm-output/ordered-transactions.json', json(
     ordered.map(tx => ({ txid: tx.id, txraw: tx.uncheckedSerialize() })),
@@ -940,7 +966,7 @@ FT/LP Tape 的六个槽表示本次交易绝对 vin 的资产来源。`layout.as
 | swapTBC 池 FT | 用户投入 slot1 + 旧池储备 slot2 |
 | swapTBC 用户 FT 找零 | slot1 |
 
-应用不需要手动拼接 Tape、解锁脚本或见证。Pool Code hash、FT 控制指针及 LP 发行绑定由完整模板派生；模板不同的池不能仅靠地址、Tape 标志或相同费用计划视为同一身份。
+应用不需要手动拼接 Tape、解锁脚本或见证。Pool Code hash、FT 控制指针及 LP 发行绑定由完整模板派生；模板不同的池不能仅靠地址、Tape 标志或相同费率配置视为同一身份。
 
 ## 17. 常见错误与验证命令
 

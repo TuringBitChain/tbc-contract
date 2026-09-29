@@ -127,7 +127,7 @@ const mintSlots = await API.fetchTbc721StandardTxos({
 | `fetchTbc20LpUtxos` | `codeScript, amountRaw?, network?, maxInputs?` | `TBC20LPUtxo[]` |
 | `fetchTbc20LpAncestors` | `parentTx, codeVout, network?` | `Transaction[]` |
 
-`TBCAMMInfo` 携带当前父交易、Code、Tape、授权配置、服务提供者地址和当前 outpoint。Pool 类型及 Tape 中的代币身份由交易脚本解析，`poolVersion` 表示 SDK 的 TBC AMM。`info.tape` 包含 `ftLpAmount`、`ftAAmount`、`tbcAmount`、`ftAContractId`、`lpPlan`、费率、Code 长度及锁定配置。
+`TBCAMMInfo` 携带当前父交易、Code、Tape、授权配置、收费地址和当前 outpoint。Pool 类型及 Tape 中的代币身份由交易脚本解析，`poolVersion` 表示 SDK 的 TBC AMM。`info.tape` 包含 `ftLpAmount`、`ftAAmount`、`tbcAmount`、`ftAContractId`、四项费率 `lpFeeRate`、`taxFeeRate`、`serviceProviderFeeRate`、`protocolFeeRate`、20 字节收费公钥哈希 `feeAddress`，以及 Code 长度和锁定配置。`info.serviceProvider` 从 Tape 的 `feeAddress` 恢复，经 Pool Code 中收费脚本 SHA256 校验后返回，用于收取合并后的非 LP 费用。索引器的 `service_provider` 缺省或过时不影响地址恢复。
 
 ```ts
 const poolId = 'POOL_CONTRACT_TXID';

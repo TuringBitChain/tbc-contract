@@ -151,7 +151,7 @@ export class TBCAMM {
   private readonly ftCode: tbc.Script;
   private readonly ftTape: tbc.Script;
   private readonly ftIdentity: Buffer;
-  private readonly config: Required<Omit<TBCAMMConfig, 'ftGenesisTx' | 'serviceFeeRate'>>;
+  private readonly config: Required<Pick<TBCAMMConfig, 'authorization' | 'lp'>>;
   private readonly feePolicy: ReturnType<typeof resolveSwapFeePolicy>;
   private readonly feeRecipient: ReturnType<typeof deriveFeeRecipient>;
   readonly tapeSize: number;
@@ -187,25 +187,34 @@ export class TBCAMM {
     const lp = options.lp ?? { kind: 'plain' as const };
     if (lp.kind !== 'plain' && lp.kind !== 'timelocked') tbcAmmFail('unsupported LP kind');
     assertPoolFtTapeSize(this.tapeSize, lp.kind === 'timelocked');
-    this.feePolicy = resolveSwapFeePolicy(options.lpPlan, options.serviceFeeRate);
+    this.feePolicy = resolveSwapFeePolicy(options, options.feeAddress);
     this.feeRecipient = deriveFeeRecipient(this.feePolicy.serviceFeeAddress);
     this.config = {
       authorization: normalizePoolAuthorization(options.authorization ?? { kind: 'public' }),
       lp: Object.freeze({ kind: lp.kind }),
-      lpPlan: this.feePolicy.lpPlan,
     };
     this.ftIdentity = getTbc20StandardCodeIdentity(this.ftCode);
   }
 
-  static fromPool(poolTx: tbc.Transaction, ftGenesisTx: tbc.Transaction): TBCAMM {
+  static fromPool(
+    poolTx: tbc.Transaction,
+    ftGenesisTx: tbc.Transaction,
+    feeAddress?: string
+  ): TBCAMM {
+    if (poolTx.outputs.length < 2) tbcAmmFail('Pool Code/Tape outputs are required');
     const code = parsePoolCode(poolTx.outputs[0].script);
     const tape = decodePoolTape(poolTx.outputs[1].script.toBuffer());
     const instance = new TBCAMM({
       ftGenesisTx,
       authorization: code.authorization,
       lp: { kind: tape.withLpLocktime ? 'timelocked' : 'plain' },
-      lpPlan: tape.lpPlan,
-      serviceFeeRate: tape.serviceFeeRate,
+      lpFeeRate: tape.lpFeeRate,
+      taxFeeRate: tape.taxFeeRate,
+      serviceProviderFeeRate: tape.serviceProviderFeeRate,
+      protocolFeeRate: tape.protocolFeeRate,
+      feeAddress: feeAddress === undefined
+        ? tbc.Address.fromPublicKeyHash(tape.feeAddress).toString()
+        : feeAddress,
     });
     instance.readPoolState(poolTx);
     return instance;
@@ -220,8 +229,11 @@ export class TBCAMM {
     if (
       parsed.ftTapeSize !== this.tapeSize ||
       tape.ftAContractId !== this.ftGenesis.id ||
-      tape.lpPlan !== this.feePolicy.lpPlan ||
-      tape.serviceFeeRate !== this.feePolicy.totalFeeBps ||
+      tape.lpFeeRate !== this.feePolicy.lpFeeRate ||
+      tape.taxFeeRate !== this.feePolicy.taxFeeRate ||
+      tape.serviceProviderFeeRate !== this.feePolicy.serviceProviderFeeRate ||
+      tape.protocolFeeRate !== this.feePolicy.protocolFeeRate ||
+      !tape.feeAddress.equals(this.feeRecipient.feePubKeyHash20) ||
       !parsed.tbcFeeScriptHash.equals(this.feeRecipient.feeScriptHash32)
     )
       tbcAmmFail('Pool FT identity, Tape size or fee configuration mismatch');
@@ -305,7 +317,7 @@ export class TBCAMM {
   quoteSwapFT(poolTx: tbc.Transaction, inputTbcSat: bigint, minFtOutRaw = 0n) {
     const state = this.readPoolState(poolTx);
     return {
-      ...quoteSwapFT(state, inputTbcSat, this.feePolicy, minFtOutRaw),
+      ...quoteSwapFT(state, inputTbcSat, this.swapFeePolicy(state), minFtOutRaw),
       outpoint: state.outpoint,
       snapshotHash: state.snapshotHash,
     };
@@ -313,10 +325,15 @@ export class TBCAMM {
   quoteSwapTBC(poolTx: tbc.Transaction, inputFtRaw: bigint, minTbcOutSat = 0n) {
     const state = this.readPoolState(poolTx);
     return {
-      ...quoteSwapTBC(state, inputFtRaw, this.feePolicy, minTbcOutSat),
+      ...quoteSwapTBC(state, inputFtRaw, this.swapFeePolicy(state), minTbcOutSat),
       outpoint: state.outpoint,
       snapshotHash: state.snapshotHash,
     };
+  }
+
+  private swapFeePolicy(state: TBCAMMState): ReturnType<typeof resolveSwapFeePolicy> {
+    // Reuse the current Pool transaction's decoded Tape; fee lookup needs no network request.
+    return resolveSwapFeePolicy(state.tape, this.feeRecipient.address);
   }
 
   private makeLPCode(poolCodeHash: Buffer, controller: Buffer): tbc.Script {
@@ -576,8 +593,11 @@ export class TBCAMM {
       ftAAmount: 0n,
       tbcAmount: 0n,
       ftAContractId: this.ftGenesis.id,
-      serviceFeeRate: this.feePolicy.totalFeeBps,
-      lpPlan: this.feePolicy.lpPlan,
+      lpFeeRate: this.feePolicy.lpFeeRate,
+      taxFeeRate: this.feePolicy.taxFeeRate,
+      serviceProviderFeeRate: this.feePolicy.serviceProviderFeeRate,
+      protocolFeeRate: this.feePolicy.protocolFeeRate,
+      feeAddress: Buffer.from(this.feeRecipient.feePubKeyHash20),
       withSwapHashLock: hashLocked,
       withLpLocktime: this.config.lp.kind === 'timelocked',
       withLpHashLock: hashLocked,
@@ -785,7 +805,9 @@ export class TBCAMM {
   prepareSwapFT(options: TBCAMMSwapFTOptions): PreparedTBCAMMOperation {
     assertPoolAmount(options.minFtOutRaw, 'minFtOutRaw');
     const state = this.readPoolState(options.pool.parentTx);
-    const quote = quoteSwapFT(state, options.inputTbcSat, this.feePolicy, options.minFtOutRaw);
+    const quote = quoteSwapFT(
+      state, options.inputTbcSat, this.swapFeePolicy(state), options.minFtOutRaw
+    );
     const pool = this.validateFT(options.poolFT, state);
     const outputs = this.poolOutputs(state, quote);
     const assets: TBCAMMAssetOutput[] = [];
@@ -825,7 +847,9 @@ export class TBCAMM {
   prepareSwapTBC(options: TBCAMMSwapTBCOptions): PreparedTBCAMMOperation {
     assertPoolAmount(options.minTbcOutSat, 'minTbcOutSat');
     const state = this.readPoolState(options.pool.parentTx);
-    const quote = quoteSwapTBC(state, options.inputFtRaw, this.feePolicy, options.minTbcOutSat);
+    const quote = quoteSwapTBC(
+      state, options.inputFtRaw, this.swapFeePolicy(state), options.minTbcOutSat
+    );
     const user = this.validateFT(options.userFT);
     const pool = this.validateFT(options.poolFT, state);
     if (user.balance < options.inputFtRaw) tbcAmmFail('insufficient user FT');

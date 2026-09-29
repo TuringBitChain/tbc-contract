@@ -3,7 +3,7 @@ import type { TBC20StandardTransactionResolver } from '../tbc20-standard/tbc20-s
 import type { PoolAuthorization } from './authorization';
 import type { PoolMathState } from './math';
 import type { TBCAMMQuote } from '../../contract/tbc-amm';
-import type { DecodedPoolTape } from './tape';
+import type { DecodedPoolTape, PoolFeeRates } from './tape';
 import type {
   TBCAMMFeePolicy,
   TBCAMMSignedInput,
@@ -11,13 +11,13 @@ import type {
   TBCAMMTransactionResult,
 } from './transaction';
 
-export interface TBCAMMConfig {
+export interface TBCAMMConfig extends PoolFeeRates {
   /** Canonical TBC20Standard genesis transaction; its Code/Tape pair must be vout 0/1. */
   ftGenesisTx: tbc.Transaction;
   authorization?: PoolAuthorization;
   lp?: { kind: 'plain' | 'timelocked' };
-  lpPlan?: number;
-  serviceFeeRate?: number;
+  /** P2PKH recipient; its public-key hash is stored in Tape and its script hash in Code. */
+  feeAddress: string;
 }
 export interface TBCAMMAssetInput extends TBCAMMSignedInput {
   ancestors: TBC20StandardTransactionResolver;

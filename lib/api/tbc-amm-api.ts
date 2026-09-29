@@ -29,6 +29,7 @@ export interface TBCAMMInfo {
   tape: DecodedPoolTape;
   authorization: PoolAuthorization;
   poolVersion: 3;
+  /** Combined fee recipient recovered from Tape and verified against Pool Code. */
   serviceProvider: string;
   currentContractTxid: string;
   currentContractVout: 0;
@@ -88,7 +89,8 @@ export async function fetchTbcAmmInfo(
   // The shared index reports legacy version/hash summaries for this route.
   // The canonical Code and Tape determine the Pool profile and FT identity.
   equalHex(data.ft_contract_id, tape.ftAContractId, 'Pool token contract id');
-  equalInteger(data.service_fee_rate, BigInt(tape.serviceFeeRate), 'Pool service fee rate');
+  // Fee rates come from the current transaction's Tape. Legacy index fields
+  // service_fee_rate/lp_plan cannot describe the four independent rates.
   if (BigInt(codeOutput.satoshis) < TBC_AMM_CODE_DUST) {
     throw new Error('API: TBC AMM Code is below its retained value');
   }
@@ -108,7 +110,10 @@ export async function fetchTbcAmmInfo(
   ) {
     throw new Error('API: Pool LP identity does not match its Code and Tape');
   }
-  const feePolicy = resolveSwapFeePolicy(tape.lpPlan, tape.serviceFeeRate);
+  // The Tape carries the recipient's public-key hash. Recover it locally;
+  // legacy index service_provider values may be absent or stale.
+  const feeAddress = tbc.Address.fromPublicKeyHash(tape.feeAddress).toString();
+  const feePolicy = resolveSwapFeePolicy(tape, feeAddress);
   const recipient = assertPoolFeeRecipient(code.tbcFeeScriptHash, feePolicy);
   return {
     contractTxid: poolId,

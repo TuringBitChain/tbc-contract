@@ -7,7 +7,6 @@ const PoolNFT2 = require('../../contract/poolNFT2.0');
 import { decodePublishedFTCode } from '../../validator/ft-artifacts';
 import { TBC20StablecoinCodec } from '../tbc20-stablecoin/tbc20-stablecoin-codec';
 import { parsePoolCode } from '../tbc-amm/artifacts';
-import { resolveSwapFeePolicy } from '../tbc-amm/fees';
 import { parseTbc721StandardCode } from '../tbc721-standard/tbc721-standard-unlock';
 import { getOpCode } from './util';
 
@@ -119,7 +118,8 @@ let legacyNFTs: LegacyNFTPattern[] | undefined;
 function poolPatterns(): LegacyPoolPattern[] {
   if (legacyPools) return legacyPools;
   const v1 = PoolNFT.prototype, v2 = PoolNFT2.prototype;
-  const feeAddress = resolveSwapFeePolicy(1).serviceFeeAddress;
+  // This placeholder belongs to the legacy PoolNFT2 plan-1 template only.
+  const feeAddress = '13oCEJaqyyiC8iRrfup6PDL2GKZ3xQrsZL';
   const costAddress = tbc.Address.fromPublicKeyHash(Buffer.alloc(20, 0x22)).toString();
   const cost = Buffer.alloc(8); cost.writeBigUInt64LE(1_000_000n);
   const tag = 'SDK_VERSION_TEMPLATE';

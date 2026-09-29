@@ -91,7 +91,7 @@ console.log(SDK === sdk.TBC721Standard); // true
 
 ## 3. Pool 2.0 / TBC AMM
 
-Pool 应传状态锚点的 **Pool Code**，不能传池控 FT 或 LP Code。下面的函数接收真实池交易、可信底层 FT 创世交易和已知池 ID，展示两个版本各自的初始化方式。
+Pool 应传状态锚点的 **Pool Code**，不能传池控 FT 或 LP Code。下面的函数接收真实池交易、可信底层 FT 创世交易和已知池 ID，展示两个版本各自的初始化方式。`fromPool` 从 Tape 恢复收费地址，并验证其完整 P2PKH 脚本的 SHA256 与 Code 中记录的值一致；可选第三参数可用于核对预期收费地址。
 
 ```js
 const { poolNFT, poolNFT2, TBCAMM, detectPoolVersion } = require('tbc-contract');

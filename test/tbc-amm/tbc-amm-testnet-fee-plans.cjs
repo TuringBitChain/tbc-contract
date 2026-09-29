@@ -1,5 +1,7 @@
 'use strict';
 
+const { feeConfig, ratesOnly } = require('./fee-fixtures.cjs');
+
 // Local transaction construction and independent assertions only. The caller
 // supplies accepted parents, all ancestry, signers, and a serial commit callback.
 // Nothing here reads keys, uses an indexer, contacts a node, or broadcasts.
@@ -30,8 +32,8 @@ const outpoint = (tx, vout) => `${tx.id}:${vout}`;
 const sum = values => values.reduce((total, value) => total + value, 0n);
 const stateOf = state => Object.fromEntries(['ftLpAmount', 'ftAAmount', 'tbcAmount', 'poolValue'].map(key => [key, state[key]]));
 
-function fees(base, lpPlan) {
-  const [totalBps, lpBps] = PLANS[lpPlan];
+function fees(base, feeCase) {
+  const [totalBps, lpBps] = PLANS[feeCase];
   const total = base * totalBps / 10_000n, lp = base * lpBps / 10_000n;
   const accrued = total - lp, paid = accrued >= 10n ? accrued : 0n;
   return { baseTbcSat: base, totalFeeSat: total, lpFeeSat: lp,
@@ -40,10 +42,10 @@ function fees(base, lpPlan) {
     netAmountSat: base - total };
 }
 
-function swapOracle(previous, operation, input, lpPlan) {
+function swapOracle(previous, operation, input, feeCase) {
   const next = stateOf(previous);
   if (operation === 'swapFT') {
-    const fee = fees(input, lpPlan);
+    const fee = fees(input, feeCase);
     next.poolValue += input - fee.serviceFeePaidSat;
     next.tbcAmount += fee.netAmountSat;
     next.ftAAmount = previous.ftAAmount - previous.ftAAmount * fee.netAmountSat / next.tbcAmount;
@@ -51,22 +53,22 @@ function swapOracle(previous, operation, input, lpPlan) {
   }
   next.ftAAmount += input;
   next.tbcAmount = previous.tbcAmount - previous.tbcAmount * input / next.ftAAmount;
-  const gross = previous.tbcAmount - next.tbcAmount, fee = fees(gross, lpPlan);
+  const gross = previous.tbcAmount - next.tbcAmount, fee = fees(gross, feeCase);
   next.poolValue -= fee.netAmountSat + fee.serviceFeePaidSat;
   return { nextState: next, fees: fee, tbcOutSat: fee.netAmountSat, grossTbcOutSat: gross };
 }
 
-function zeroServiceRoundTrip(previous, lpPlan) {
+function zeroServiceRoundTrip(previous, feeCase) {
   // Search in integer satoshis. Both directions must retain a positive fee
   // (a contract requirement), pay no service output, and avoid tiny TBC dust.
   for (let input = 80n; input <= 10_000n; input += 1n) {
-    const forward = swapOracle(previous, 'swapFT', input, lpPlan);
+    const forward = swapOracle(previous, 'swapFT', input, feeCase);
     if (forward.fees.serviceFeePaidSat !== 0n || forward.fees.poolFeeRetainedSat <= 0n ||
         forward.fees.netAmountSat >= previous.tbcAmount || forward.ftOutRaw <= 0n) continue;
-    const backward = swapOracle(forward.nextState, 'swapTBC', forward.ftOutRaw, lpPlan);
+    const backward = swapOracle(forward.nextState, 'swapTBC', forward.ftOutRaw, feeCase);
     if (backward.fees.serviceFeePaidSat === 0n && backward.fees.poolFeeRetainedSat > 0n && backward.tbcOutSat >= 80n) return input;
   }
-  throw new Error(`Plan ${lpPlan}: no valid small zero-service round trip in search range`);
+  throw new Error(`Plan ${feeCase}: no valid small zero-service round trip in search range`);
 }
 
 /**
@@ -79,10 +81,10 @@ function zeroServiceRoundTrip(previous, lpPlan) {
  * funding includes its own signer. userFT must belong to signers.owner.
  * The initial LP is kept untouched until full RemoveLP at the end.
  */
-async function runFeePlan({ lane, lpPlan, tapeSize, ftGenesisTx, userFT: initialUserFT,
+async function runFeePlan({ lane, feeCase, tapeSize, ftGenesisTx, userFT: initialUserFT,
   funding: initialFunding, signers, localTransactions, commit, feePolicy }) {
   assert(Number.isInteger(lane) && lane >= 0);
-  assert(PLANS[lpPlan], 'lpPlan must be 1..6');
+  assert(PLANS[feeCase], 'feeCase must be 1..6');
   assert([61, 66, 127].includes(tapeSize), 'fee matrix covers Tape sizes 61, 66, 127');
   assert(localTransactions instanceof Map && typeof commit === 'function');
   assert(signers?.owner && signers.poolFt && initialFunding?.signer && initialUserFT?.signer);
@@ -92,15 +94,15 @@ async function runFeePlan({ lane, lpPlan, tapeSize, ftGenesisTx, userFT: initial
   assert.equal(TBC20Standard.parseTape(ftGenesisTx.outputs[1].script).size, tapeSize);
   assert.equal(localTransactions.get(ftGenesisTx.id)?.uncheckedSerialize(), ftGenesisTx.uncheckedSerialize());
   assert(BigInt(initialFunding.parentTx.outputs[initialFunding.outputIndex].satoshis) >= 2_000_000n, 'insufficient lane budget');
-  const pool = new TBCAMM({ ftGenesisTx, authorization: { kind: 'public' }, lp: { kind: 'plain' }, lpPlan });
+  const pool = new TBCAMM({ ftGenesisTx, authorization: { kind: 'public' }, lp: { kind: 'plain' }, ...feeConfig(feeCase) });
   assert.equal(pool.tapeSize, tapeSize);
-  const mode = `lane${lane}-plan${lpPlan}-s${tapeSize}`;
+  const mode = `lane${lane}-plan${feeCase}-s${tapeSize}`;
   const chain = localTransactions, history = [], consumed = new Set(), ownedAssets = new Map(), ownedTbc = new Map();
   const initialFtBalance = TBC20Standard.parseTape(initialUserFT.parentTx.outputs[initialUserFT.outputIndex + 1].script).balance;
   assert(initialFtBalance > FIRST_FT);
   let funding = initialFunding, currentPool, userFT = { ...initialUserFT, ancestors: chain };
   ownedAssets.set(outpoint(userFT.parentTx, userFT.outputIndex), { ...userFT, family: 'tbc20-standard', role: 'initial-ft', amountRaw: initialFtBalance });
-  const feeScript = tbc.Script.buildPublicKeyHashOut(tbc.Address.fromString(PLANS[lpPlan][2]));
+  const feeScript = tbc.Script.buildPublicKeyHashOut(tbc.Address.fromString(PLANS[feeCase][2]));
   const feeHash = tbc.crypto.Hash.sha256(feeScript.toBuffer());
   assert.equal(feeScript.toBuffer().length, 25);
 
@@ -168,8 +170,7 @@ async function runFeePlan({ lane, lpPlan, tapeSize, ftGenesisTx, userFT: initial
     if (result.nextState) {
       assert.deepEqual(parsePoolCode(tx.outputs[0].script).tbcFeeScriptHash, feeHash,
         'constructor must bind SHA256 of full P2PKH script, not its 20-byte address hash');
-      assert.equal(result.nextState.tape.lpPlan, lpPlan);
-      assert.equal(result.nextState.tape.serviceFeeRate, Number(PLANS[lpPlan][0]));
+      assert.deepEqual(ratesOnly(result.nextState.tape), ratesOnly(feeConfig(feeCase)));
     }
   }
   async function accept(result, shortLabel) {
@@ -207,7 +208,7 @@ async function runFeePlan({ lane, lpPlan, tapeSize, ftGenesisTx, userFT: initial
   }
   async function swap(operation, input, inputAsset, shouldPay, label) {
     const previous = currentPool.nextState;
-    const expected = swapOracle(previous, operation, input, lpPlan);
+    const expected = swapOracle(previous, operation, input, feeCase);
     assert.equal(expected.fees.serviceFeePaidSat >= 10n, shouldPay, `${label}: expected fee regime`);
     assert(expected.fees.poolFeeRetainedSat > 0n, `${label}: strictly positive retained Pool fee`);
     const options = { ...common(), receiverAddress: ownerAddress,
@@ -240,7 +241,7 @@ async function runFeePlan({ lane, lpPlan, tapeSize, ftGenesisTx, userFT: initial
   const paidFT = await swap('swapFT', 100_000n, undefined, true, 'swap-ft-paid');
   const paidAsset = asset(paidFT, 'user-ft');
   await swap('swapTBC', paidAsset.amountRaw, paidAsset, true, 'swap-tbc-paid');
-  const smallInput = zeroServiceRoundTrip(currentPool.nextState, lpPlan);
+  const smallInput = zeroServiceRoundTrip(currentPool.nextState, feeCase);
   const smallFT = await swap('swapFT', smallInput, undefined, false, 'swap-ft-zero-service');
   const smallAsset = asset(smallFT, 'user-ft');
   await swap('swapTBC', smallAsset.amountRaw, smallAsset, false, 'swap-tbc-zero-service');
@@ -261,7 +262,7 @@ async function runFeePlan({ lane, lpPlan, tapeSize, ftGenesisTx, userFT: initial
   assert.equal(sum(recoverableOutputs.ft.map(item => item.amountRaw)), initialFtBalance, 'all FT fully reconciles after clearing Pool');
   assert.equal(recoverableOutputs.lp.length, 0, 'all LP burned by full removal');
   assert.equal(history.length, 8);
-  return { mode, lane, lpPlan, tapeSize, pool, history, currentPool, funding, userFT,
+  return { mode, lane, feeCase, tapeSize, pool, history, currentPool, funding, userFT,
     recoverableOutputs, localTransactions: chain, smallInputTbcSat: smallInput,
     totals: { transactionCount: history.length, minerFeesSat: sum(history.map(item => item.result.feeSat)),
       serviceFeesSat: sum(history.map(item => item.result.quote?.fees?.serviceFeePaidSat ?? 0n)),
