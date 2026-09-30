@@ -38,7 +38,7 @@ export function detectNFTVersion(codeScript: ContractCodeScript): NFTVersionInfo
 export class TBCAMM {
   constructor(options: TBCAMMConfig);
   readonly tapeSize: number;
-  /** Recovers the fee address from Tape; an optional address must match Tape and Pool Code. */
+  /** Recovers the tag from Code and fee address from Tape; an optional address verifies the fee binding. */
   static fromPool(poolTx: Transaction, ftGenesisTx: Transaction, feeAddress?: string): TBCAMM;
   readPoolState(poolTx: Transaction): TBCAMMState;
   quoteAddLP(
@@ -96,6 +96,8 @@ export interface TBCAMMConfig extends PoolFeeRates {
   lp?: { kind: "plain" | "timelocked" };
   /** Single P2PKH fee recipient; Tape stores its public-key hash and Code its script hash. */
   feeAddress: string;
+  /** Immutable Code label: UTF-8 strings or raw Buffer bytes; defaults to the text "NULL". */
+  serviceProviderTag?: string | Buffer;
 }
 
 // Signing and input references.
@@ -329,6 +331,8 @@ export interface TBCAMMMintResult extends TBCAMMBuildResult {
 export interface TBCAMMState extends PoolMathState {
   tape: DecodedPoolTape;
   poolCodeHash: Buffer;
+  /** Raw immutable label bytes from Pool Code; decode as UTF-8 only for text labels. */
+  serviceProviderTag: Buffer;
   codeScript: Script;
   outpoint: { txId: string; outputIndex: 0 };
   snapshotHash: string;
@@ -570,6 +574,8 @@ export interface TBCAMMInfo {
   codeScript: string;
   tapeScript: string;
   poolCodeHash: Buffer;
+  /** Raw immutable label bytes from Pool Code; distinct from the serviceProvider fee address. */
+  serviceProviderTag: Buffer;
   tape: DecodedPoolTape;
   authorization: PoolAuthorization;
   poolVersion: 3;

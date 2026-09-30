@@ -26,6 +26,8 @@ export interface TBCAMMInfo {
   codeScript: string;
   tapeScript: string;
   poolCodeHash: Buffer;
+  /** Immutable provider label bytes recovered from Pool Code, not a fee address. */
+  serviceProviderTag: Buffer;
   tape: DecodedPoolTape;
   authorization: PoolAuthorization;
   poolVersion: 3;
@@ -121,6 +123,7 @@ export async function fetchTbcAmmInfo(
     codeScript,
     tapeScript,
     poolCodeHash: code.poolCodeHash,
+    serviceProviderTag: Buffer.from(code.serviceProviderTag),
     tape,
     authorization: code.authorization,
     poolVersion: 3,

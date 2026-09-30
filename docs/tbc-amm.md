@@ -256,6 +256,7 @@ function createPool(
   ftGenesisTx: tbc.Transaction, variant: Variant,
   rates: PoolFeeRates, feeAddress: string,
   controllerPublicKeys: readonly (string | Buffer)[] = [],
+  serviceProviderTag: string | Buffer = 'NULL',
 ): TBCAMM {
   const controlled = variant === 'controller' || variant === 'controller-timelocked';
   const timelocked = variant === 'public-timelocked' || variant === 'controller-timelocked';
@@ -269,7 +270,7 @@ function createPool(
       }
     : { kind: 'public' };
   return new TBCAMM({
-    ftGenesisTx, authorization, ...rates, feeAddress,
+    ftGenesisTx, authorization, ...rates, feeAddress, serviceProviderTag,
     lp: { kind: timelocked ? 'timelocked' : 'plain' },
   });
 }
@@ -285,6 +286,24 @@ function createPool(
 白名单支持 1–5 个不同的完整 `HASH160(publicKey)`，每项为 20 字节、40 位 hex。SDK 复制排序后编码，不修改原数组。这是任意一个成员签名即可的 1-of-N 授权。`addLP/removeLP/swapFT/swapTBC` 需要 `controllerSigner`；`transferLP/unlockLP` 不消费 Pool，只需要 LP 持有人与资金输入签名。
 
 白名单写入 Pool Code，不在 Tape 中。Pool 配置、底层资产身份、白名单与 LP 模板在建池时确定，不能通过普通操作切换。创建时必须显式提供 `lpFeeRate、taxFeeRate、serviceProviderFeeRate、protocolFeeRate` 四项费率与 `feeAddress`。四项均为非负整数、各自不超过 `65535`，用于建池和报价时总和必须小于 `10000`；费用计算见第 12 节。四项费率和收费地址的 20 字节公钥哈希写入 Tape，收费地址的完整 P2PKH 脚本 SHA256 写入 Code。合约验证两者一致，状态转换时保留地址。
+
+`TBCAMMConfig.serviceProviderTag` 是可选的不可变服务商标签，省略时使用 UTF-8 文本 `'NULL'`，即 `4e554c4c` 四字节，不是 JavaScript 的 `null` 值。直接传入 `'服务商名称'` 即按 UTF-8 编码，无需先转换为十六进制；字符串必须能无损转换为 UTF-8，未配对的 UTF-16 代理字符会被拒绝。传入 Buffer 时保留原始字节，可用于非文本标签。
+
+| 构造值 | 实际标签字节 |
+| --- | --- |
+| `'服务商名称'` | 该文本的 15 字节 UTF-8 编码 |
+| `'4142'` | 四个文本字符，hex 为 `34313432`，不会猜测为十六进制 |
+| `Buffer.from('4142', 'hex')` | 两个原始字节 `41 42` |
+| 省略或 `'NULL'` | 文本 `NULL` 的四字节 `4e554c4c`，完整 push 为 `044e554c4c` |
+| 显式 `''` 或 `Buffer.alloc(0)` | 空字节串，Code 中仍保留 `OP_0` 标签槽 |
+
+标签写入 Pool Code 的 `OP_RETURN` 之后，位于编译器填充与末尾 `POOLCODE2` 标记之间，不参与权限校验，也不写入 168 字节 Tape。`serviceProviderTag`、API 返回的 `serviceProvider` 收费地址、`serviceProviderFeeRate` 费率是三个独立概念；标签不授予 Controller 权限，也不改变收费地址或费率。
+
+完整 Pool Code 哈希包含标签及其 push 编码。同一创始来源、其他参数相同而标签不同，仍会得到不同的 Pool Code 哈希、FTLP 身份及池控 FT 控制者；底层 FT 资产身份不变。SDK 先生成最终 Code，再派生这些绑定。四项 Pool 操作都保留原标签，不能在状态转移时重命名。
+
+Pool Code 的末尾布局为 `执行逻辑 → Controller 授权（哈希锁版）→ OP_1 OP_RETURN → 填充 → PushData(tag) → 09POOLCODE2`。SDK 按固定模板、规范 Controller 白名单片段及独立标签 push 解析，不通过扫描任意字节中的标记或公钥哈希推断控制者。标签可以包含与标记或操作码相同的字节，这些字节仍是数据；空标签也有独立位置。标签 push 长度随数据长度变化，75/76 字节及 255/256 字节边界使用相应的直接 push、PUSHDATA1、PUSHDATA2。
+
+随包模板的普通池和单 Controller 池使用默认 `'NULL'` 标签时，Code 长度均为 **5391 字节**；显式空标签对应的最小 Code 长度为 **5387 字节**。总长为 `5376 + 标签完整 push 字节数 + 10`；多 Controller 每增加一名成员再增加 27 字节。`'服务商名称'` 的 push 为 16 字节，普通池或单 Controller 池的 Code 为 5402 字节。应使用实例化后的实际脚本长度估算交易大小和矿工费。
 
 实例保存配置，不绑定唯一 Pool outpoint。同配置的多个池可以共用实例，应用仍应保存业务预期的 Pool Code hash 和最新 outpoint。
 
@@ -588,7 +607,7 @@ async function unlockLP(
 
 ## 11. 恢复池与读取状态
 
-已经持有链上 Pool 交易时，使用 `fromPool(poolTx, ftGenesisTx)` 从 Code/Tape 恢复配置，并校验底层资产与模板。SDK 从 Tape 的 `feeAddress` 公钥哈希恢复收费 P2PKH 地址，再验证其完整脚本 SHA256 与 Code 中的承诺一致。可选第三参数 `feeAddress` 用于核对应用预期的收费地址；传入不匹配的地址会被拒绝。应用仍须用自己保存的可信 Pool Code hash 核对业务身份。
+已经持有链上 Pool 交易时，使用 `fromPool(poolTx, ftGenesisTx)` 从 Code/Tape 恢复配置，并校验底层资产与模板。SDK 从 Code 原样恢复服务商标签，从 Tape 的 `feeAddress` 公钥哈希恢复收费 P2PKH 地址，再验证其完整脚本 SHA256 与 Code 中的承诺一致，无需用户重复提供标签。可选第三参数 `feeAddress` 用于核对应用预期的收费地址；传入不匹配的地址会被拒绝。应用仍须用自己保存的可信 Pool Code hash 核对业务身份。
 
 ```ts
 function restoreAndInspectPool(
@@ -603,6 +622,8 @@ function restoreAndInspectPool(
   const tape = decodePoolTape(poolTx.outputs[1].script);
   console.log(json({
     outpoint: state.outpoint, snapshotHash: state.snapshotHash,
+    serviceProviderTagHex: state.serviceProviderTag.toString('hex'),
+    serviceProviderTagText: state.serviceProviderTag.toString('utf8'),
     poolValueSat: state.poolValue, redeemableTbcSat: state.poolValue - 1500n,
     pricingTbcSat: tape.tbcAmount, ftRaw: tape.ftAAmount, lpRaw: tape.ftLpAmount,
     variant: tape.variant,
@@ -622,7 +643,25 @@ function restoreAndInspectPool(
 
 若从持久化数据恢复操作，需要同时恢复最新池交易、它的 vin0 父交易、当前池 FT 输出、用户资产/资金输出，以及相关祖先图。池 FT 的 vout 应保存自先前的 `layout`，或由可信索引器提供；不要假定它在每种操作后都位于 vout2。
 
-`API.fetchTbcAmmInfo` 使用已取得的最新父交易 Code/Tape 校验池状态，直接从 Tape 读取四项费率及收费地址。SDK 验证收费地址的 P2PKH 脚本 SHA256 与 Code 一致后，将恢复的地址作为 `info.serviceProvider` 返回。索引器的 `service_provider` 即使缺省或仍为旧地址，也不会覆盖链上地址；旧 `service_fee_rate` 或 `lp_plan` 汇总同样不参与配置恢复。读取费率和地址不增加网络请求。
+`readPoolState` 与 `API.fetchTbcAmmInfo` 返回的 `serviceProviderTag` 均为从 Code 提取的原始 Buffer。已知标签由文本编码时，可用 `.toString('utf8')` 显示；任意字节标签应使用 `.toString('hex')` 保存和核对，不能将文本解码后的结果作为原始字节的替代。
+
+`API.fetchTbcAmmInfo` 使用已取得的最新父交易 Code/Tape 校验池状态，从 Code 读取服务商标签，从 Tape 读取四项费率及收费地址。SDK 验证收费地址的 P2PKH 脚本 SHA256 与 Code 一致后，将恢复的地址作为 `info.serviceProvider` 返回。索引器中的服务商文本、`service_provider` 地址、`service_fee_rate` 或 `lp_plan` 汇总不参与配置恢复，也不会覆盖链上标签与地址。读取标签、费率和地址不增加网络请求。
+
+```ts
+async function fetchAndInspectPool(
+  contractTxid: string, ftGenesisTx: tbc.Transaction,
+  expectedPoolCodeHashHex: string, network: 'testnet' | 'mainnet' = 'testnet',
+): Promise<TBCAMM> {
+  const info = await API.fetchTbcAmmInfo(contractTxid, network);
+  console.log(json({
+    serviceProviderTagHex: info.serviceProviderTag.toString('hex'),
+    serviceProviderTagText: info.serviceProviderTag.toString('utf8'),
+    feeAddress: info.serviceProvider,
+    serviceProviderFeeRate: info.tape.serviceProviderFeeRate,
+  }));
+  return restoreAndInspectPool(info.parentTx, ftGenesisTx, expectedPoolCodeHashHex);
+}
+```
 
 SDK 输出的 Pool Tape 为 168 字节：`006a4c9b + 连续155字节 + 08POOLTAPE`。金额是 8 字节小端，四项费率各为 uint16LE，`feeAddress` 是 20 字节公钥哈希 Buffer，布尔值为单字节 00/01，FT contractId 使用显示 txid 的字节顺序。构造配置 `TBCAMMConfig.feeAddress` 仍使用 Base58 P2PKH 地址字符串。单独解码 Tape 不能证明资产身份。
 
@@ -846,7 +885,7 @@ async function main(): Promise<void> {
     lpFeeRate: 25, taxFeeRate: 5, serviceProviderFeeRate: 3, protocolFeeRate: 2,
   };
   const pool = createPool(ftGenesisTx, variant, rates, feeAddress,
-    ctx.controllerSigner ? [ctx.controllerSigner.publicKey] : []);
+    ctx.controllerSigner ? [ctx.controllerSigner.publicKey] : [], '服务商名称');
   const minted = await mintPool(ctx, pool, funding);
   const ordered: tbc.Transaction[] = [...minted.transactions];
   const append = (result: TBCAMMBuildResult) => { ordered.push(result.transaction); return result; };
@@ -967,6 +1006,8 @@ FT/LP Tape 的六个槽表示本次交易绝对 vin 的资产来源。`layout.as
 | swapTBC 用户 FT 找零 | slot1 |
 
 应用不需要手动拼接 Tape、解锁脚本或见证。Pool Code hash、FT 控制指针及 LP 发行绑定由完整模板派生；模板不同的池不能仅靠地址、Tape 标志或相同费率配置视为同一身份。
+
+服务商标签属于 Code 数据，不是 FT/LP 的来源槽或 `main` 解锁参数。上述 vin、vout 与金额槽规则不因标签长度而改变；交易大小和签名承诺则包含实际带标签的完整脚本。
 
 ## 17. 常见错误与验证命令
 

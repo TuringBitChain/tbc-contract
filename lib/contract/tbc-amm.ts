@@ -89,6 +89,15 @@ const signerAddress = (input: TBCAMMSignedInput): string =>
 const ownerController = (address: string): Buffer => TBC20Standard.addressController(address);
 const cloneTransaction = (tx: tbc.Transaction): tbc.Transaction =>
   new tbc.Transaction(tx.uncheckedSerialize());
+function encodeServiceProviderTag(tag: string | Buffer | undefined): Buffer {
+  if (tag === undefined) return Buffer.from('NULL', 'utf8');
+  if (Buffer.isBuffer(tag)) return Buffer.from(tag);
+  if (typeof tag !== 'string') tbcAmmFail('serviceProviderTag must be UTF-8 text or a Buffer');
+  const bytes = Buffer.from(tag, 'utf8');
+  if (bytes.toString('utf8') !== tag)
+    tbcAmmFail('serviceProviderTag contains invalid Unicode text; use a Buffer for raw bytes');
+  return bytes;
+}
 function copyDetails<T>(value: T): T {
   if (Buffer.isBuffer(value)) return Buffer.from(value) as T;
   if (Array.isArray(value)) return value.map((item) => copyDetails(item)) as T;
@@ -154,11 +163,13 @@ export class TBCAMM {
   private readonly config: Required<Pick<TBCAMMConfig, 'authorization' | 'lp'>>;
   private readonly feePolicy: ReturnType<typeof resolveSwapFeePolicy>;
   private readonly feeRecipient: ReturnType<typeof deriveFeeRecipient>;
+  private readonly serviceProviderTag: Buffer;
   readonly tapeSize: number;
 
   constructor(options: TBCAMMConfig) {
     if (!options || !(options.ftGenesisTx instanceof tbc.Transaction))
       tbcAmmFail('ftGenesisTx is required');
+    this.serviceProviderTag = encodeServiceProviderTag(options.serviceProviderTag);
     this.ftGenesis = cloneTransaction(options.ftGenesisTx);
     if (
       this.ftGenesis.inputs.length !== 1 ||
@@ -208,6 +219,7 @@ export class TBCAMM {
       ftGenesisTx,
       authorization: code.authorization,
       lp: { kind: tape.withLpLocktime ? 'timelocked' : 'plain' },
+      serviceProviderTag: code.serviceProviderTag,
       lpFeeRate: tape.lpFeeRate,
       taxFeeRate: tape.taxFeeRate,
       serviceProviderFeeRate: tape.serviceProviderFeeRate,
@@ -237,6 +249,8 @@ export class TBCAMM {
       !parsed.tbcFeeScriptHash.equals(this.feeRecipient.feeScriptHash32)
     )
       tbcAmmFail('Pool FT identity, Tape size or fee configuration mismatch');
+    if (!parsed.serviceProviderTag.equals(this.serviceProviderTag))
+      tbcAmmFail('Pool service provider tag does not match the configured Code');
     if (
       JSON.stringify(parsed.authorization) !== JSON.stringify(this.config.authorization) ||
       tape.withSwapHashLock !== (parsed.authorization.kind === 'controller') ||
@@ -274,6 +288,7 @@ export class TBCAMM {
       tbcAmount: tape.tbcAmount,
       poolValue,
       tape,
+      serviceProviderTag: Buffer.from(parsed.serviceProviderTag),
       poolCodeHash: parsed.poolCodeHash,
       codeScript: tbc.Script.fromBuffer(Buffer.from(code.script.toBuffer())),
       outpoint: { txId: poolTx.id, outputIndex: 0 },
@@ -580,6 +595,7 @@ export class TBCAMM {
       tbcFeeScriptHash: this.feeRecipient.feeScriptHash32,
       ftTapeSize: this.tapeSize,
       authorization: this.config.authorization,
+      serviceProviderTag: this.serviceProviderTag,
     });
     const poolHash = sha(code.toBuffer());
     const lp = this.makeLPCode(poolHash, Buffer.alloc(21));

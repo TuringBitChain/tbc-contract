@@ -18,6 +18,8 @@ export interface TBCAMMConfig extends PoolFeeRates {
   lp?: { kind: 'plain' | 'timelocked' };
   /** P2PKH recipient; its public-key hash is stored in Tape and its script hash in Code. */
   feeAddress: string;
+  /** UTF-8 text or raw bytes stored in Pool Code. Defaults to the UTF-8 text "NULL". */
+  serviceProviderTag?: string | Buffer;
 }
 export interface TBCAMMAssetInput extends TBCAMMSignedInput {
   ancestors: TBC20StandardTransactionResolver;
@@ -29,6 +31,8 @@ export interface TBCAMMPoolInput {
 }
 export interface TBCAMMState extends PoolMathState {
   tape: DecodedPoolTape;
+  /** Exact tag bytes from Pool Code; decode as UTF-8 when the tag contains text. */
+  serviceProviderTag: Buffer;
   poolCodeHash: Buffer;
   codeScript: tbc.Script;
   outpoint: { txId: string; outputIndex: 0 };
