@@ -176,7 +176,8 @@ class TBC20Stablecoin extends StableCoin {
       const prepared: AdminPrepared<string[]> = { ...issuance, finalize: signatures => [sourceRaw, issuance.finalize(signatures)] };
       this.totalSupply = 0n; this.creating = true;
       return this.guardPrepared(prepared, admin, () => {
-        this.totalSupply = raw; this.contractTxid = prepared.tx.id; this.creating = false; this.initialAmount = undefined;
+        // The public coin ID is the original issuance-certificate NFT txid.
+        this.totalSupply = raw; this.contractTxid = source.id; this.creating = false; this.initialAmount = undefined;
       });
     } catch (error) { Object.assign(this, snapshot); this.creating = false; throw error; }
   }

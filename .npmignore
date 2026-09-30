@@ -1,5 +1,6 @@
 node_modules/
 changelog/
+dev/
 .github/
 docs/
 lib/**/*.d.ts

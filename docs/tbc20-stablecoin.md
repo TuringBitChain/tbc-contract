@@ -113,10 +113,12 @@ const firstMintTX = new tbc.Transaction(firstMintRaw);
 await API.broadcastTXraw(issuerRaw, network);
 await API.broadcastTXraw(firstMintRaw, network);
 
-const contractTxid = token.contractTxid;     // 等于 firstMintTX.id，后续增发不变
+const contractTxid = token.contractTxid;     // 等于 issuerTX.id，后续增发不变
 ```
 
 `createCoin` 同时创建 [TBC721 Standard 发行凭证](./tbc721-standard.md)。每次发行都会延续这张凭证，后续增发需要用到它的最新交易。请保存 `contractTxid`、币种元数据和相关交易原文。
+
+稳定币合约 ID 固定为首次创建发行凭证 NFT 的交易 ID，即返回数组第一笔交易的 `issuerTX.id`。第二笔 `firstMintTX` 提供首次 Token 的 Code/Tape 和 UTXO；后续增发更新凭证所在交易，但不改变合约 ID。信息、余额及 UTXO 查询均传入这个固定合约 ID。
 
 ## 转账
 

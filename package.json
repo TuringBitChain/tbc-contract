@@ -12,8 +12,9 @@
     "test:tbc20-standard": "npm run build && node --test test/tbc20-standard.local.test.js test/tbc20-standard.validator.local.test.js",
     "test:tbc721-standard": "npm run build && node --test test/tbc721-standard/*.test.cjs",
     "test:tbc20-stablecoin": "npm run build && node --test test/tbc20-stablecoin/*.test.cjs test/tbc20-stablecoin.local.test.cjs",
-    "test:tbc20-stablecoin:testnet": "node test/tbc20-stablecoin/coin-testnet-production.cjs",
-    "test:tbc20-stablecoin:audit": "node test/tbc20-stablecoin/coin-testnet-audit.cjs --write-report",
+    "test:tbc20-stablecoin:testnet": "node test/tbc20-stablecoin/tbc20-stablecoin-testnet-production.cjs",
+    "test:tbc20-stablecoin:audit": "node test/tbc20-stablecoin/tbc20-stablecoin-testnet-audit.cjs --write-report",
+    "test:standards:testnet": "node test/standards-testnet.cjs",
     "test:api": "npm run build && node --test test/api/*.test.cjs"
   },
   "author": "Edmund",

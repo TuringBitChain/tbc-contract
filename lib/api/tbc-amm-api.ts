@@ -180,9 +180,11 @@ export async function fetchTbc20LpUtxoList(
   const descriptor = TBC20LP.parseCode(script);
   const scriptHash = tbc.crypto.Hash.sha256(Buffer.from(script, 'hex')).reverse().toString('hex');
   const data = await query.data(`pool/lputxo/scriptpubkeyhash/${scriptHash}`);
-  if (!Array.isArray(data.utxos)) throw new Error('API: LP UTXOs must be an array');
+  // The index returns null when no LP outputs remain after liquidity is removed.
+  const records = data.utxos === null ? [] : data.utxos;
+  if (!Array.isArray(records)) throw new Error('API: LP UTXOs must be an array');
   const seen = new Set<string>();
-  const utxos = data.utxos.map((record: any) => {
+  const utxos = records.map((record: any) => {
     const balance = aliasedInteger(record, 'lp_balance', 'ftBalance');
     const value = aliasedInteger(record, 'tbc_balance', 'value');
     const outputIndex = aliasedInteger(record, 'index', 'vout');
