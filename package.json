@@ -20,7 +20,7 @@
   "author": "Edmund",
   "dependencies": {
     "@types/node": "22.10.1",
-    "tbc-lib-js": "^1.0.30"
+    "tbc-lib-js": "^1.0.31"
   },
   "devDependencies": {
     "typescript": "^5.6.3"

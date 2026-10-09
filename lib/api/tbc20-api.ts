@@ -5,6 +5,8 @@ import {
   ContractQuery, ContractTokenUtxo, apiController, apiHex, apiInteger, apiNumber,
   apiString, apiTxid, apiUtxo, fetchAncestorTransactions, selectTokenUtxos,
 } from './contract-query';
+import { fetchUtxoRecords, indexError, selectionError } from './utxo-query';
+import type { UtxoRequest } from './utxo-query';
 
 interface TokenInfo {
   contractTxid: string;
@@ -95,6 +97,13 @@ export async function fetchTokenUtxoList(
 export async function fetchTokenUtxoList(
   query: ContractQuery, family: Family, contractTxid: string, addressOrHash: string, codeScript: string,
 ): Promise<TBC20StandardUtxo[] | TBC20StablecoinUtxo[]> {
+  return readTokenUtxos(query, family, contractTxid, addressOrHash, codeScript);
+}
+
+async function readTokenUtxos(
+  query: ContractQuery, family: Family, contractTxid: string, addressOrHash: string, codeScript: string,
+  options: UtxoRequest = {},
+): Promise<TBC20StandardUtxo[]> {
   const id = apiTxid(contractTxid, 'contractTxid');
   const controller = apiController(addressOrHash);
   const sourceCode = apiHex(codeScript, 'codeScript');
@@ -102,10 +111,11 @@ export async function fetchTokenUtxoList(
     ? TBC20Standard.replaceController(sourceCode, controller).toHex()
     : TBC20StablecoinCodec.replaceController(sourceCode, controller).toHex();
   const { prefix, id: idName } = route(family);
-  const data = await query.data(`${prefix}/utxo/combinescript/${controller.toString('hex')}/${idName}/${id}`);
-  if (!Array.isArray(data.utxos)) throw new Error('Contract API: missing token UTXO array');
+  const records = await fetchUtxoRecords(query,
+    `${prefix}/utxo/combinescript/${controller.toString('hex')}/${idName}/${id}`,
+    { ...options, arrayError: 'Contract API: missing token UTXO array' });
   const seen = new Set<string>();
-  const indexed: { utxo: ContractTokenUtxo; record: any }[] = data.utxos.map((record: any) => {
+  let indexed: { utxo: ContractTokenUtxo; record: any }[] = records.map((record: any) => {
     const utxo = apiUtxo(record, expectedCode);
     const point = `${utxo.txId}:${utxo.outputIndex}`;
     if (seen.has(point)) throw new Error('Contract API: duplicate token outpoint');
@@ -113,6 +123,11 @@ export async function fetchTokenUtxoList(
     if (utxo.satoshis !== 500) throw new Error('Contract API: token Code must contain 500 satoshis');
     return { utxo, record };
   });
+  if (options.target !== undefined) {
+    const selected = new Set(selectTokenUtxos(indexed.map(item => item.utxo), options.target, options.limit!).map(
+      utxo => `${utxo.txId}:${utxo.outputIndex}`));
+    indexed = indexed.filter(item => selected.has(`${item.utxo.txId}:${item.utxo.outputIndex}`));
+  }
   const result: TBC20StandardUtxo[] = [];
   // Bound raw-transaction requests while retaining index order.
   for (let start = 0; start < indexed.length; start += 8) {
@@ -148,10 +163,24 @@ export async function fetchTokenUtxos(
   query: ContractQuery, family: Family, contractTxid: string, addressOrHash: string,
   amountRaw: bigint | undefined, codeScript: string, maxInputs: number,
 ): Promise<TBC20StandardUtxo[]> {
-  const list = family === 'standard'
-    ? await fetchTokenUtxoList(query, family, contractTxid, addressOrHash, codeScript)
-    : await fetchTokenUtxoList(query, family, contractTxid, addressOrHash, codeScript);
-  return selectTokenUtxos(list, amountRaw, maxInputs);
+  if (!Number.isSafeInteger(maxInputs) || maxInputs < 1 || maxInputs > 5)
+    throw new Error('Contract API: maxInputs must be an integer from 1 to 5');
+  if (amountRaw !== undefined && (typeof amountRaw !== 'bigint' || amountRaw <= 0n))
+    throw new Error('Contract API: amountRaw must be a positive bigint in raw units');
+  try {
+    const list = await readTokenUtxos(query, family, contractTxid, addressOrHash, codeScript,
+      amountRaw === undefined ? {} : { target: amountRaw, limit: maxInputs });
+    try { return selectTokenUtxos(list, amountRaw, maxInputs); }
+    catch (error) {
+      if (family !== 'stablecoin' || amountRaw === undefined || !indexError(error, 'TOKEN_INPUTS_INCOMPATIBLE')) throw error;
+      // The index selects by value without separating height locks from timestamp locks.
+      const all = await readTokenUtxos(query, family, contractTxid, addressOrHash, codeScript);
+      return selectTokenUtxos(all, amountRaw, maxInputs);
+    }
+  } catch (error) {
+    selectionError(error, 'Contract API: insufficient token balance',
+      'Contract API: balance is fragmented across the input limit; please merge token UTXOs');
+  }
 }
 
 export async function fetchTokenAncestors(

@@ -170,7 +170,8 @@ export function selectTokenUtxos<T extends ContractTokenUtxo>(
     const selected = candidates.filter(items => balance(items) >= amountRaw).sort((a, b) => a.length - b.length)[0];
     if (selected) return selected;
     if (balance(list) < amountRaw) throw new Error('Contract API: insufficient token balance');
-    throw new Error('Contract API: balance is fragmented across the input limit or incompatible lock-time domains');
+    throw Object.assign(new Error('Contract API: balance is fragmented across the input limit or incompatible lock-time domains'),
+      { code: 'TOKEN_INPUTS_INCOMPATIBLE' });
   }
   return candidates.sort((a, b) => balance(a) === balance(b) ? 0 : balance(a) > balance(b) ? -1 : 1)[0];
 }

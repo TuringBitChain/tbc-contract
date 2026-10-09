@@ -2346,6 +2346,9 @@ class poolNFT2 {
     address: string,
     amount: bigint,
   ): Promise<tbc.Transaction.IUnspentOutput> {
+    if (!this.with_lock_time) {
+      return API.fetchFtlpUTXO(await this.fetchedFtlpCode(address), amount, this.network);
+    }
     try {
       const ftUtxoList = await this.fetchFtlpUTXOList(address);
       const checkLockTime = async (
@@ -2436,9 +2439,11 @@ class poolNFT2 {
    * - satoshis: Number of satoshis in the UTXO
    * - ftBalance: FTLP balance
    */
-  async fetchFtlpUTXOList(
-    address: string,
-  ): Promise<tbc.Transaction.IUnspentOutput[]> {
+  async fetchFtlpUTXOList(address: string, batchSize?: number): Promise<tbc.Transaction.IUnspentOutput[]> {
+    return API.fetchFtlpUTXOList(await this.fetchedFtlpCode(address), this.network, batchSize);
+  }
+
+  private async fetchedFtlpCode(address: string): Promise<string> {
     const FTA = new FT(this.ft_a_contractTxid);
     let FTAInfo;
     try {
@@ -2470,36 +2475,7 @@ class poolNFT2 {
             isCoin,
             ftVersion,
           ).toBuffer();
-    const ftlpHash = tbc.crypto.Hash.sha256(ftlpCode).reverse().toString("hex");
-    const url_testnet = `https://api.tbcdev.org/api/tbc/pool/lputxo/scriptpubkeyhash/${ftlpHash}`;
-    const url_mainnet = `https://api.turingbitchain.io/api/tbc/pool/lputxo/scriptpubkeyhash/${ftlpHash}`;
-    let url = "";
-    if (this.network == "testnet") {
-      url = url_testnet;
-    } else if (this.network == "mainnet") {
-      url = url_mainnet;
-    } else {
-      url =
-        (this.network.endsWith("/") ? this.network : this.network + "/") +
-        `pool/lputxo/scriptpubkeyhash/${ftlpHash}`;
-    }
-    const response = await fetch(url)
-      .then((response) => response.text())
-      .then((text) => {
-        const result = safeJSONParse(text);
-        return result;
-      });
-    const ftUtxoList = response.data.utxos;
-    const ftUtxoArray: tbc.Transaction.IUnspentOutput[] = ftUtxoList.map(
-      (data: any) => ({
-        txId: data.txid,
-        outputIndex: data.index,
-        script: ftlpCode.toString("hex"),
-        satoshis: data.tbc_balance,
-        ftBalance: data.lp_balance,
-      }),
-    );
-    return ftUtxoArray;
+    return ftlpCode.toString("hex");
   }
 
   /**
@@ -2635,14 +2611,14 @@ class poolNFT2 {
     const privateKey = privateKey_from;
     const address = privateKey.toAddress().toString();
     try {
-      const ftUtxoList = await this.fetchFtlpUTXOList(address);
-      const ftutxo_codeScript = ftUtxoList[0].script;
+      const ftUtxoList = await this.fetchFtlpUTXOList(address, this.with_lock_time ? undefined : 5);
       // console.log(response.ftUtxoList);
       let ftutxo: tbc.Transaction.IUnspentOutput[] = [];
       let lockTimeMax = 0;
       if (ftUtxoList.length === 0) {
         throw new Error("No FT UTXO available");
       }
+      const ftutxo_codeScript = ftUtxoList[0].script;
       if (ftUtxoList.length === 1) {
         console.log("Merge Success!");
         return true;
@@ -2827,12 +2803,12 @@ class poolNFT2 {
     const privateKey = privateKey_from;
     const address = privateKey.toAddress().toString();
     try {
-      const ftUtxoList = await this.fetchFtlpUTXOList(address);
-      const ftutxo_codeScript = ftUtxoList[0].script;
+      const ftUtxoList = await this.fetchFtlpUTXOList(address, this.with_lock_time ? undefined : 5);
       let ftutxo: tbc.Transaction.IUnspentOutput[] = [];
       if (ftUtxoList.length === 0) {
         throw new Error("No FT UTXO available");
       }
+      const ftutxo_codeScript = ftUtxoList[0].script;
       for (let i = 0; i < ftUtxoList.length && i < 5; i++) {
         ftutxo.push(ftUtxoList[i]);
       }
@@ -2952,12 +2928,14 @@ class poolNFT2 {
             poolnft_codehash160,
             ftutxo_codeScript,
             this.network,
+            (times ?? 1) <= 250 ? Math.max(4, (times ?? 1) * 4) : undefined,
           )
         : await API.fetchFtUTXOList(
             this.ft_a_contractTxid,
             poolnft_codehash160,
             ftutxo_codeScript,
             this.network,
+            (times ?? 1) <= 250 ? Math.max(4, (times ?? 1) * 4) : undefined,
           );
       ftutxolist.sort((a: any, b: any) => (b.ftBalance > a.ftBalance ? 1 : -1));
 

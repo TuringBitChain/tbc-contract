@@ -1,4 +1,6 @@
-import { ContractQuery } from "./contract-query";
+import { ContractQuery, apiController, apiInteger, apiNumber, apiTxid, apiUtxo } from "./contract-query";
+import { fetchUtxoRecords, indexError, selectionError } from "./utxo-query";
+import type { UtxoRequest } from "./utxo-query";
 import * as tbc20Api from "./tbc20-api";
 import * as tbc721Api from "./tbc721-api";
 import * as tbcAmmApi from "./tbc-amm-api";
@@ -8,7 +10,6 @@ import type { TBCAMMInfo, TBCAMMUtxo, TBC20LPUtxo } from "./tbc-amm-api";
 import type { TBCAMMPoolInput } from "../util/tbc-amm/types";
 import * as tbc from "tbc-lib-js";
 import { getPrePreTxdata } from "../util/ft/ftunlock";
-import { findMinFiveSum } from "../util/common/utxoSelect";
 import {
   fetchInBatches,
   fetchTBCLockTime,
@@ -54,19 +55,72 @@ interface PoolNFTInfo {
   currentContractSatoshi: number;
 }
 
-interface FTUnspentOutput {
-  txid: string;
-  index: number;
-  tbc_value: number;
-  ftContractId: string;
-  ft_value: bigint;
-  height: number;
-  decimal: number;
-}
-
 class API {
   private static contractQuery(network?: string): ContractQuery {
     return new ContractQuery(API.getBaseURL(network || "mainnet"));
+  }
+
+  private static plainUtxos(records: any[], script: string): tbc.Transaction.IUnspentOutput[] {
+    return records.map(record => ({
+      txId: apiTxid(record?.txid, "UTXO txid"),
+      outputIndex: apiNumber(record?.index ?? record?.vout, "UTXO index", 0xffffffff),
+      script,
+      satoshis: apiNumber(record?.value, "UTXO value"),
+    }));
+  }
+
+  private static async addressUtxos(address: string, network?: string, options: UtxoRequest = {}) {
+    if (!tbc.Address.isValid(address)) throw new Error("Invalid address input");
+    const records = await fetchUtxoRecords(API.contractQuery(network), `utxo/address/${address}`, options);
+    return API.plainUtxos(records, tbc.Script.buildPublicKeyHashOut(address).toHex());
+  }
+
+  private static async ftUtxos(contractTxid: string, addressOrHash: string, codeScript: string,
+    network?: string, options: UtxoRequest = {}): Promise<tbc.Transaction.IUnspentOutput[]> {
+    const hash = apiController(addressOrHash).toString('hex');
+    const records = await fetchUtxoRecords(API.contractQuery(network),
+      `ft/utxo/combinescript/${hash}/contract/${contractTxid}`, options);
+    if (!records.length) throw new Error("The ft balance in the account is zero.");
+    return records.map(record => apiUtxo(record, codeScript));
+  }
+
+  private static selectFtInputs(list: tbc.Transaction.IUnspentOutput[], amount: bigint | undefined,
+    limit: number, insufficient: string, fragmented: string): tbc.Transaction.IUnspentOutput[] {
+    const ordered = [...list].sort((a, b) => a.ftBalance === b.ftBalance ? 0 : a.ftBalance! > b.ftBalance! ? -1 : 1);
+    const selected: tbc.Transaction.IUnspentOutput[] = [];
+    let total = 0n;
+    for (const utxo of ordered) {
+      if (selected.length === limit) break;
+      selected.push(utxo);
+      total += utxo.ftBalance!;
+      if (amount !== undefined && total >= amount) break;
+    }
+    if (amount !== undefined && total < amount) {
+      const balance = list.reduce((sum, utxo) => sum + utxo.ftBalance!, 0n);
+      throw new Error(balance < amount ? insufficient : fragmented);
+    }
+    return selected;
+  }
+
+  private static async selectFtUtxos(contractTxid: string, addressOrHash: string, codeScript: string,
+    amount: bigint | undefined, limit: number, network?: string,
+    insufficient = "FTbalance not enough!", fragmented = "Insufficient FTbalance, please merge FT UTXOs") {
+    try {
+      const list = await API.ftUtxos(contractTxid, addressOrHash, codeScript, network,
+        amount === undefined ? {} : { target: amount, limit });
+      return API.selectFtInputs(list, amount, limit, insufficient, fragmented);
+    } catch (error) { selectionError(error, insufficient, fragmented); }
+  }
+
+  private static async lpUtxos(ftlpCode: string, network?: string, options: UtxoRequest = {}) {
+    const hash = tbc.crypto.Hash.sha256(Buffer.from(ftlpCode, "hex")).reverse().toString("hex");
+    const records = await fetchUtxoRecords(API.contractQuery(network), `pool/lputxo/scriptpubkeyhash/${hash}`,
+      { ...options, allowNull: true });
+    return records.map(record => apiUtxo({ ...record,
+      index: record?.index ?? record?.vout,
+      tbc_balance: record?.tbc_balance ?? record?.value,
+      lp_balance: record?.lp_balance ?? record?.ftBalance,
+    }, ftlpCode, 'tbc_balance', 'lp_balance'));
   }
 
   /** Reads indexed metadata and validates the contract Code/Tape family. */
@@ -224,37 +278,8 @@ class API {
     }
   }
 
-  static async fetchUTXOList(
-    address: string,
-    network?: "testnet" | "mainnet" | string
-  ): Promise<tbc.Transaction.IUnspentOutput[]> {
-    if (!tbc.Address.isValid(address)) {
-      throw new Error("Invalid address input");
-    }
-    let base_url = network
-      ? API.getBaseURL(network)
-      : API.getBaseURL("mainnet");
-    const url = base_url + `utxo/address/${address}`;
-    const scriptPubKey = tbc.Script.buildPublicKeyHashOut(address)
-      .toBuffer()
-      .toString("hex");
-    try {
-      const response = await fetch(url)
-        .then((response) => response.text())
-        .then((text) => {
-          const result = safeJSONParse(text);
-          return result;
-        });
-      const utxoList = response.data.utxos;
-      return utxoList.map((utxo: any) => ({
-        txId: utxo.txid,
-        outputIndex: utxo.index,
-        script: scriptPubKey,
-        satoshis: Number(utxo.value),
-      }));
-    } catch (error: any) {
-      throw new Error(error.message);
-    }
+  static async fetchUTXOList(address: string, network?: "testnet" | "mainnet" | string): Promise<tbc.Transaction.IUnspentOutput[]> {
+    return API.addressUtxos(address, network);
   }
 
   /**
@@ -266,40 +291,26 @@ class API {
    * @returns {Promise<tbc.Transaction.IUnspentOutput>} Returns a Promise that resolves to the UTXO.
    * @throws {Error} Throws an error if the request fails or if the balance is insufficient.
    */
-  static async fetchUTXO(
-    privateKey: tbc.PrivateKey,
-    amount: number,
-    network?: "testnet" | "mainnet" | string
-  ): Promise<tbc.Transaction.IUnspentOutput> {
+  static async fetchUTXO(privateKey: tbc.PrivateKey, amount: number,
+    network?: "testnet" | "mainnet" | string): Promise<tbc.Transaction.IUnspentOutput> {
     const address = tbc.Address.fromPrivateKey(privateKey).toString();
-    const amount_bn = Number(parseDecimalToBigInt(amount, 6));
-    
+    // Preserve the strict > threshold. Callers include their transaction's fee budget in amount.
+    const target = apiInteger(parseDecimalToBigInt(amount, 6), 'TBC amount') + 1n;
     try {
-      const utxoList = await API.fetchUTXOList(address, network);
-      
-      if (utxoList.length === 0) {
-      throw new Error("The tbc balance in the account is zero.");
-      }
-      
-      const suitableUtxo = utxoList.find(utxo => utxo.satoshis > amount_bn);
-      
-      if (suitableUtxo) {
-        return suitableUtxo;
-      }
-      
-      const totalBalance = await this.getTBCbalance(address, network);
-      if (totalBalance <= amount_bn) {
+      const list = await API.addressUtxos(address, network, { target, limit: 1 });
+      if (!list.length) throw new Error("The tbc balance in the account is zero.");
+      const selected = list.find(utxo => BigInt(utxo.satoshis) >= target);
+      if (selected) return selected;
+      if (list.reduce((sum, utxo) => sum + BigInt(utxo.satoshis), 0n) < target)
         throw new Error("Insufficient tbc balance");
-      }
-      
-      console.log("Merge UTXO");
-      await API.mergeUTXO(privateKey, network);
-      await new Promise((resolve) => setTimeout(resolve, 3000));
-      
-      return await API.fetchUTXO(privateKey, amount, network);
-    } catch (error: any) {
-      throw new Error(error.message);
+      // An older index ignored target and returned all fragmented outputs.
+    } catch (error) {
+      if (!indexError(error, 'UTXO_TOO_FRAGMENTED'))
+        selectionError(error, "Insufficient tbc balance", "Please merge UTXOs");
     }
+    await API.mergeUTXO(privateKey, network);
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    return API.fetchUTXO(privateKey, amount, network);
   }
 
   /**
@@ -316,7 +327,7 @@ class API {
   ): Promise<boolean> {
     const address = tbc.Address.fromPrivateKey(privateKey).toString();
     try {
-      const utxoList = await API.fetchUTXOList(address, network);
+      const utxoList = await API.addressUtxos(address, network, { limit: 500, singlePage: true });
       if (utxoList.length === 0) {
         throw new Error("No UTXO available");
       }
@@ -324,7 +335,7 @@ class API {
         console.log("Merge Success!");
         return true;
       }
-      const sumAmount = utxoList.reduce((sum, utxo) => sum + utxo.satoshis, 0);
+      const sumAmount = apiNumber(utxoList.reduce((sum, utxo) => sum + BigInt(utxo.satoshis), 0n), 'merge balance');
       const tx = new tbc.Transaction().from(utxoList);
       const txSize = tx.getEstimateSize() + 100;
       const fee = txSize < 1000 ? 80 : Math.ceil((txSize / 1000) * 80);
@@ -339,7 +350,7 @@ class API {
       await API.mergeUTXO(privateKey, network);
       return true;
     } catch (error: any) {
-      throw new Error(error.message);
+      throw error;
     }
   }
 
@@ -400,47 +411,10 @@ class API {
    * @returns {Promise<tbc.Transaction.IUnspentOutput[]>} Returns a Promise that resolves to an array of FT UTXOs.
    * @throws {Error} Throws an error if the request fails or if no UTXOs are found.
    */
-  static async fetchFtUTXOList(
-    contractTxid: string,
-    addressOrHash: string,
-    codeScript: string,
-    network?: "testnet" | "mainnet" | string
-  ): Promise<tbc.Transaction.IUnspentOutput[]> {
-    let base_url = network
-      ? API.getBaseURL(network)
-      : API.getBaseURL("mainnet");
-    let hash = "";
-    if (tbc.Address.isValid(addressOrHash)) {
-      const publicKeyHash =
-      tbc.Address.fromString(addressOrHash).hashBuffer.toString("hex");
-      hash = publicKeyHash + "00";
-    } else {
-      if (addressOrHash.length !== 40) {
-      throw new Error("Invalid address or hash");
-      }
-      hash = addressOrHash + "01";
-    }
-    const url =
-      base_url + `ft/utxo/combinescript/${hash}/contract/${contractTxid}`;
-    try {
-      const response = await fetch(url)
-      .then((response) => response.text())
-      .then((text) => safeJSONParse(text));
-      const utxoList = response.data.utxos;
-      if (utxoList.length === 0) {
-        throw new Error("The ft balance in the account is zero.");
-      }
-      
-      return utxoList.map((utxo: any) => ({
-        txId: utxo.txid,
-        outputIndex: utxo.index,
-        script: codeScript,
-        satoshis: Number(utxo.tbc_value),
-        ftBalance: utxo.ft_value,
-      }));
-    } catch (error: any) {
-      throw new Error(error.message);
-    }
+  static async fetchFtUTXOList(contractTxid: string, addressOrHash: string, codeScript: string,
+    network?: "testnet" | "mainnet" | string, batchSize?: number): Promise<tbc.Transaction.IUnspentOutput[]> {
+    return API.ftUtxos(contractTxid, addressOrHash, codeScript, network,
+      batchSize === undefined ? {} : { limit: batchSize, singlePage: true });
   }
   /**
    * Fetches an FT UTXO that satisfies the required amount.
@@ -453,43 +427,9 @@ class API {
    * @returns {Promise<tbc.Transaction.IUnspentOutput>} Returns a Promise that resolves to the FT UTXO.
    * @throws {Error} Throws an error if the request fails or if the FT balance is insufficient.
    */
-  static async fetchFtUTXO(
-    contractTxid: string,
-    addressOrHash: string,
-    amount: bigint,
-    codeScript: string,
-    network?: "testnet" | "mainnet" | string
-  ): Promise<tbc.Transaction.IUnspentOutput> {
-    try {
-      const ftutxolist = await API.fetchFtUTXOList(
-        contractTxid,
-        addressOrHash,
-        codeScript,
-        network
-      );
-      let ftutxo = ftutxolist[0];
-      for (let i = 0; i < ftutxolist.length; i++) {
-        if (ftutxolist[i].ftBalance! >= amount) {
-          ftutxo = ftutxolist[i];
-          break;
-        }
-      }
-      if (ftutxo.ftBalance! < amount) {
-        const totalBalance = await API.getFTbalance(
-          contractTxid,
-          addressOrHash,
-          network
-        );
-        if (totalBalance >= amount) {
-          throw new Error("Insufficient FTbalance, please merge FT UTXOs");
-        } else {
-          throw new Error("FTbalance not enough!");
-        }
-      }
-      return ftutxo;
-    } catch (error: any) {
-      throw new Error(error.message);
-    }
+  static async fetchFtUTXO(contractTxid: string, addressOrHash: string, amount: bigint, codeScript: string,
+    network?: "testnet" | "mainnet" | string): Promise<tbc.Transaction.IUnspentOutput> {
+    return (await API.selectFtUtxos(contractTxid, addressOrHash, codeScript, amount, 1, network))[0];
   }
 
   /**
@@ -503,50 +443,9 @@ class API {
    * @returns {Promise<tbc.Transaction.IUnspentOutput[]>} Returns a Promise that resolves to an array of FT UTXOs.
    * @throws {Error} Throws an error if the request fails or if the FT balance is insufficient.
    */
-  static async fetchFtUTXOs(
-    contractTxid: string,
-    addressOrHash: string,
-    codeScript: string,
-    network?: "testnet" | "mainnet" | string,
-    amount?: bigint
-  ): Promise<tbc.Transaction.IUnspentOutput[]> {
-    try {
-      const ftutxolist = await API.fetchFtUTXOList(
-        contractTxid,
-        addressOrHash,
-        codeScript,
-        network
-      );
-      ftutxolist.sort((a, b) => (b.ftBalance! > a.ftBalance! ? 1 : -1));
-      let sumBalance = BigInt(0);
-      let ftutxos: tbc.Transaction.IUnspentOutput[] = [];
-      if (!amount) {
-        for (let i = 0; i < ftutxolist.length && i < 5; i++) {
-          ftutxos.push(ftutxolist[i]);
-        }
-      } else {
-        for (let i = 0; i < ftutxolist.length && i < 5; i++) {
-          sumBalance += BigInt(ftutxolist[i].ftBalance!);
-          ftutxos.push(ftutxolist[i]);
-          if (sumBalance >= amount) break;
-        }
-        if (sumBalance < amount) {
-          const totalBalance = await API.getFTbalance(
-            contractTxid,
-            addressOrHash,
-            network
-          );
-          if (totalBalance >= amount) {
-            throw new Error("Insufficient FTbalance, please merge FT UTXOs");
-          } else {
-            throw new Error("FTbalance not enough!");
-          }
-        }
-      }
-      return ftutxos;
-    } catch (error: any) {
-      throw new Error(error.message);
-    }
+  static async fetchFtUTXOs(contractTxid: string, addressOrHash: string, codeScript: string,
+    network?: "testnet" | "mainnet" | string, amount?: bigint): Promise<tbc.Transaction.IUnspentOutput[]> {
+    return API.selectFtUtxos(contractTxid, addressOrHash, codeScript, amount, 5, network);
   }
 
   /**
@@ -561,48 +460,11 @@ class API {
    * @returns {Promise<tbc.Transaction.IUnspentOutput[]>} Returns a Promise that resolves to an array of FT UTXOs.
    * @throws {Error} Throws an error if the request fails or if the FT balance is insufficient.
    */
-  static async fetchFtUTXOsforPool(
-    contractTxid: string,
-    addressOrHash: string,
-    amount: bigint,
-    number: number,
-    codeScript: string,
-    network?: "testnet" | "mainnet" | string
-  ): Promise<tbc.Transaction.IUnspentOutput[]> {
-    if (number <= 0 || !Number.isInteger(number)) {
-      throw new Error("Number must be a positive integer greater than 0");
-    }
-    try {
-      const ftutxolist = await API.fetchFtUTXOList(
-        contractTxid,
-        addressOrHash,
-        codeScript,
-        network
-      );
-      ftutxolist.sort((a, b) => (b.ftBalance! > a.ftBalance! ? 1 : -1));
-      let sumBalance = BigInt(0);
-      let ftutxos: tbc.Transaction.IUnspentOutput[] = [];
-      for (let i = 0; i < ftutxolist.length && i < number; i++) {
-        sumBalance += BigInt(ftutxolist[i].ftBalance!);
-        ftutxos.push(ftutxolist[i]);
-        if (sumBalance >= amount && i >= 1) break;
-      }
-      if (sumBalance < amount) {
-        const totalBalance = await API.getFTbalance(
-          contractTxid,
-          addressOrHash,
-          network
-        );
-        if (totalBalance >= amount) {
-          throw new Error("Insufficient FTbalance, please merge FT UTXOs");
-        } else {
-          throw new Error("FTbalance not enough!");
-        }
-      }
-      return ftutxos;
-    } catch (error: any) {
-      throw new Error(error.message);
-    }
+  static async fetchFtUTXOsforPool(contractTxid: string, addressOrHash: string, amount: bigint, number: number,
+    codeScript: string, network?: "testnet" | "mainnet" | string): Promise<tbc.Transaction.IUnspentOutput[]> {
+    if (!Number.isSafeInteger(number) || number < 1 || number > 1000)
+      throw new Error("Number must be a positive integer from 1 to 1000");
+    return API.selectFtUtxos(contractTxid, addressOrHash, codeScript, amount, number, network);
   }
 
   /**
@@ -749,6 +611,12 @@ class API {
     }
   }
 
+  /** Returns all legacy LP outputs, or one merge batch of 1..1000 outputs. */
+  static async fetchFtlpUTXOList(ftlpCode: string, network?: "testnet" | "mainnet" | string,
+    batchSize?: number): Promise<tbc.Transaction.IUnspentOutput[]> {
+    return API.lpUtxos(ftlpCode, network, batchSize === undefined ? {} : { limit: batchSize, singlePage: true });
+  }
+
   /**
    * Fetches the FT LP balance for a given FT LP code.
    *
@@ -757,33 +625,9 @@ class API {
    * @returns {Promise<bigint>} Returns a Promise that resolves to the FT LP balance.
    * @throws {Error} Throws an error if the request to fetch FT LP balance fails.
    */
-  static async fetchFtlpBalance(
-    ftlpCode: string,
-    network?: "testnet" | "mainnet" | string
-  ): Promise<bigint> {
-    const ftlpHash = tbc.crypto.Hash.sha256(Buffer.from(ftlpCode, "hex"))
-      .reverse()
-      .toString("hex");
-    let base_url = network
-      ? API.getBaseURL(network)
-      : API.getBaseURL("mainnet");
-    const url = base_url + `pool/lputxo/scriptpubkeyhash/${ftlpHash}`;
-    try {
-      const response = await fetch(url)
-        .then((response) => response.text())
-        .then((text) => {
-          const result = safeJSONParse(text);
-          return result;
-        });
-      const data = response.data;
-      let ftlpBalance = BigInt(0);
-      for (let i = 0; i < data.utxos.length; i++) {
-        ftlpBalance += BigInt(data.utxos[i].ftBalance);
-      }
-      return ftlpBalance;
-    } catch (error: any) {
-      throw new Error(error.message);
-    }
+  static async fetchFtlpBalance(ftlpCode: string, network?: "testnet" | "mainnet" | string): Promise<bigint> {
+    const list = await API.lpUtxos(ftlpCode, network);
+    return list.reduce((sum, utxo) => sum + utxo.ftBalance, 0n);
   }
 
   /**
@@ -795,54 +639,12 @@ class API {
    * @returns {Promise<tbc.Transaction.IUnspentOutput>} Returns a Promise that resolves to an FT LP UTXO.
    * @throws {Error} Throws an error if the request to fetch FT LP UTXO fails or if no suitable UTXO is found.
    */
-  static async fetchFtlpUTXO(
-    ftlpCode: string,
-    amount: bigint,
-    network?: "testnet" | "mainnet" | string
-  ): Promise<tbc.Transaction.IUnspentOutput> {
-    const ftlpHash = tbc.crypto.Hash.sha256(Buffer.from(ftlpCode, "hex"))
-      .reverse()
-      .toString("hex");
-    let base_url = network
-      ? API.getBaseURL(network)
-      : API.getBaseURL("mainnet");
-    const url = base_url + `pool/lputxo/scriptpubkeyhash/${ftlpHash}`;
+  static async fetchFtlpUTXO(ftlpCode: string, amount: bigint,
+    network?: "testnet" | "mainnet" | string): Promise<tbc.Transaction.IUnspentOutput> {
     try {
-      const response = await fetch(url)
-        .then((response) => response.text())
-        .then((text) => {
-          const result = safeJSONParse(text);
-          return result;
-        });
-      let data = response.data.utxos[0];
-      for (let i = 0; i < response.data.utxos.length; i++) {
-        if (response.data.utxos[i].lp_balance >= amount) {
-          data = response.data.utxos[i];
-          break;
-        }
-      }
-      let ftlpBalance = BigInt(0);
-      if (data.lp_balance < amount) {
-        for (let i = 0; i < response.data.utxos.length; i++) {
-          ftlpBalance += BigInt(response.data.utxos[i].lp_balance);
-        }
-        if (ftlpBalance < amount) {
-          throw new Error("Insufficient FT-LP amount");
-        } else {
-          throw new Error("Please merge FT-LP UTXOs");
-        }
-      }
-      const ftlp: tbc.Transaction.IUnspentOutput = {
-        txId: data.txid,
-        outputIndex: data.index,
-        script: ftlpCode,
-        satoshis: Number(data.tbc_balance),
-        ftBalance: data.lp_balance,
-      };
-      return ftlp;
-    } catch (error: any) {
-      throw new Error(error.message);
-    }
+      const list = await API.lpUtxos(ftlpCode, network, { target: amount, limit: 1 });
+      return API.selectFtInputs(list, amount, 1, "Insufficient FT-LP amount", "Please merge FT-LP UTXOs")[0];
+    } catch (error) { selectionError(error, "Insufficient FT-LP amount", "Please merge FT-LP UTXOs"); }
   }
 
   /**
@@ -982,37 +784,10 @@ class API {
    * @returns {Promise<tbc.Transaction.IUnspentOutput[]>} Returns a Promise that resolves to an array of UTXOs.
    * @throws {Error} Throws an error if the request fails.
    */
-  static async fetchUTXOs(
-    address: string,
-    network?: "testnet" | "mainnet" | string
-  ): Promise<tbc.Transaction.IUnspentOutput[]> {
-    let base_url = network
-      ? API.getBaseURL(network)
-      : API.getBaseURL("mainnet");
-    const url = base_url + `utxo/address/${address}`;
-    try {
-      const response = await fetch(url);
-      if (!response.ok) {
-        throw new Error("Failed to fetch UTXO: ".concat(response.statusText));
-      }
-      const data = await response.json();
-      const utxoList = data.data.utxos;
-      if (utxoList.length === 0) {
-        throw new Error("The balance in the account is zero.");
-      }
-      const scriptPubKey = tbc.Script.buildPublicKeyHashOut(address)
-        .toBuffer()
-        .toString("hex");
-
-      return utxoList.map((utxo: any) => ({
-        txId: utxo.txid,
-        outputIndex: utxo.index,
-        script: scriptPubKey,
-        satoshis: utxo.value,
-      }));
-    } catch (error: any) {
-      throw new Error(error.message);
-    }
+  static async fetchUTXOs(address: string, network?: "testnet" | "mainnet" | string): Promise<tbc.Transaction.IUnspentOutput[]> {
+    const list = await API.addressUtxos(address, network);
+    if (!list.length) throw new Error("The balance in the account is zero.");
+    return list;
   }
 
   /**
@@ -1024,35 +799,23 @@ class API {
    * @returns {Promise<tbc.Transaction.IUnspentOutput[]>} Returns a Promise that resolves to an array of selected UTXOs.
    * @throws {Error} Throws an error if the balance is insufficient.
    */
-  static async getUTXOs(
-    address: string,
-    amount_tbc: number,
-    network?: "testnet" | "mainnet" | string
-  ): Promise<tbc.Transaction.IUnspentOutput[]> {
+  static async getUTXOs(address: string, amount_tbc: number,
+    network?: "testnet" | "mainnet" | string): Promise<tbc.Transaction.IUnspentOutput[]> {
+    // amount_tbc includes the caller's estimated fee, as with fetchUTXO.
+    const target = apiInteger(parseDecimalToBigInt(amount_tbc, 6), 'TBC amount');
+    if (target === 0n) throw new Error('TBC amount must be positive');
     try {
-      let utxos: tbc.Transaction.IUnspentOutput[] = [];
-      if (network) {
-        utxos = await this.fetchUTXOList(address, network);
-      } else {
-        utxos = await this.fetchUTXOList(address);
+      const list = await API.addressUtxos(address, network, { target });
+      list.sort((a, b) => b.satoshis - a.satoshis);
+      const selected: tbc.Transaction.IUnspentOutput[] = [];
+      let total = 0n;
+      for (const utxo of list) {
+        selected.push(utxo);
+        total += BigInt(utxo.satoshis);
+        if (total >= target) return selected;
       }
-
-      const amount_satoshis = Number(parseDecimalToBigInt(amount_tbc, 6));
-
-      let totalAmount = 0;
-
-      for (const utxo of utxos) {
-        totalAmount += utxo.satoshis;
-      }
-
-      if (totalAmount < amount_satoshis) {
-        throw new Error("Insufficient tbc balance");
-      }
-
-      return utxos;
-    } catch (error: any) {
-      throw new Error(error.message);
-    }
+      throw new Error("Insufficient tbc balance");
+    } catch (error) { selectionError(error, "Insufficient tbc balance", "Please merge UTXOs"); }
   }
 
   /**
@@ -1065,59 +828,10 @@ class API {
    * @returns {Promise<tbc.Transaction.IUnspentOutput>} Returns a Promise that resolves to the NFT UTXO.
    * @throws {Error} Throws an error if the request fails or no matching UTXO is found.
    */
-  static async fetchNFTTXO(params: {
-    script: string;
-    tx_hash?: string;
-    network?: "testnet" | "mainnet" | string;
+  static async fetchNFTTXO(params: { script: string; tx_hash?: string; network?: "testnet" | "mainnet" | string;
   }): Promise<tbc.Transaction.IUnspentOutput> {
-    const { script, tx_hash, network } = params;
-    let base_url = network
-      ? API.getBaseURL(network)
-      : API.getBaseURL("mainnet");
-    const script_hash = Buffer.from(
-      tbc.crypto.Hash.sha256(Buffer.from(script, "hex")).toString("hex"),
-      "hex"
-    )
-      .reverse()
-      .toString("hex");
-    const url = tx_hash 
-      ? base_url + `utxo/scriptpubkeyhash/${script_hash}`
-      : base_url + `nft/utxo/scriptpubkeyhash/${script_hash}`;
-    try {
-      const response = await fetch(url);
-      if (!response.ok) {
-        throw new Error("Failed to fetch UTXO: ".concat(response.statusText));
-      }
-      const data = await response.json();
-      const utxoList = data.data.utxos;
-      if (tx_hash) {
-        const filteredUTXOs = utxoList.filter((item: any) => item.txid === tx_hash);
-
-        if (filteredUTXOs.length === 0) {
-          throw new Error("No matching UTXO found.");
-        }
-
-        const min_vout_utxo = filteredUTXOs.reduce((prev: any, current: any) =>
-          prev.index < current.index ? prev : current
-        );
-
-        return {
-          txId: min_vout_utxo.txid,
-          outputIndex: min_vout_utxo.index,
-          script: script,
-          satoshis: min_vout_utxo.value,
-        };
-      } else {
-        return {
-          txId: utxoList[0].txid,
-          outputIndex: utxoList[0].index,
-          script: script,
-          satoshis: utxoList[0].value,
-        };
-      }
-    } catch (error: any) {
-      throw new Error(error.message);
-    }
+    return tbc721Api.fetchTbc721StandardTxo(API.contractQuery(params.network),
+      { script: params.script, txId: params.tx_hash });
   }
 
   /**
@@ -1130,46 +844,10 @@ class API {
    * @returns {Promise<tbc.Transaction.IUnspentOutput[]>} Returns a Promise that resolves to an array of NFT UTXOs.
    * @throws {Error} Throws an error if the request fails or no matching UTXO is found.
    */
-  static async fetchNFTTXOs(params: {
-    script: string;
-    tx_hash: string;
-    network?: "testnet" | "mainnet" | string;
+  static async fetchNFTTXOs(params: { script: string; tx_hash: string; network?: "testnet" | "mainnet" | string;
   }): Promise<tbc.Transaction.IUnspentOutput[]> {
-    const { script, tx_hash, network } = params;
-    let base_url = network
-      ? API.getBaseURL(network)
-      : API.getBaseURL("mainnet");
-    const script_hash = Buffer.from(
-      tbc.crypto.Hash.sha256(Buffer.from(script, "hex")).toString("hex"),
-      "hex"
-    )
-      .reverse()
-      .toString("hex");
-    const url = base_url + `utxo/scriptpubkeyhash/${script_hash}`;
-    try {
-      const response = await fetch(url);
-      if (!response.ok) {
-        throw new Error("Failed to fetch UTXO: ".concat(response.statusText));
-      }
-      const data = await response.json();
-      const utxoList = data.data.utxos;
-      const filteredUTXOs = utxoList.filter((item: any) => item.txid === tx_hash);
-
-      if (filteredUTXOs.length === 0) {
-        throw new Error("The collection supply has been exhausted.");
-      }
-
-      const sortedUTXOs = filteredUTXOs.sort((a: any, b: any) => a.index - b.index);
-
-      return sortedUTXOs.map((utxo: any) => ({
-        txId: utxo.txid,
-        outputIndex: utxo.index,
-        script: script,
-        satoshis: utxo.value,
-      }));
-    } catch (error: any) {
-      throw new Error(error.message);
-    }
+    return tbc721Api.fetchTbc721StandardTxos(API.contractQuery(params.network),
+      { script: params.script, txId: params.tx_hash });
   }
 
   /**
@@ -1267,66 +945,14 @@ class API {
    * @returns {Promise<tbc.Transaction.IUnspentOutput>} Returns a Promise that resolves to the UMTXO.
    * @throws {Error} Throws an error if the request fails.
    */
-  static async fetchUMTXO(
-    script_asm: string,
-    tbc_amount: number,
-    network?: "testnet" | "mainnet" | string
-  ): Promise<tbc.Transaction.IUnspentOutput> {
-    const multiScript = tbc.Script.fromASM(script_asm).toHex();
-    const amount_satoshis = Number(parseDecimalToBigInt(tbc_amount, 6));
-    const script_hash = Buffer.from(
-      tbc.crypto.Hash.sha256(Buffer.from(multiScript, "hex")).toString("hex"),
-      "hex"
-    )
-      .reverse()
-      .toString("hex");
-    let base_url = network
-      ? API.getBaseURL(network)
-      : API.getBaseURL("mainnet");
-    const url = base_url + `utxo/scriptpubkeyhash/${script_hash}`;
-    try {
-      const response = await fetch(url);
-      if (!response.ok) {
-        throw new Error(`Failed to fetch UTXO: ${response.statusText}`);
-      }
-      const data = await response.json();
-      const utxoList = data.data.utxos;
-      if (utxoList.length === 0) {
-        throw new Error("The balance in the account is zero.");
-      }
-      let selectedUTXO = utxoList[0];
-      for (let i = 0; i < utxoList.length; i++) {
-        if (
-          utxoList[i].value > amount_satoshis &&
-          utxoList[i].value < 3200000000
-        ) {
-          selectedUTXO = utxoList[i];
-          break;
-        }
-      }
-
-      if (selectedUTXO.value < amount_satoshis) {
-        let balance = 0;
-        for (let i = 0; i < utxoList.length; i++) {
-          balance += utxoList[i].value;
-        }
-        if (balance < amount_satoshis) {
-          throw new Error("Insufficient tbc balance");
-        } else {
-          throw new Error("Please mergeUTXO");
-        }
-      }
-
-      const umtxo: tbc.Transaction.IUnspentOutput = {
-        txId: selectedUTXO.txid,
-        outputIndex: selectedUTXO.index,
-        script: multiScript,
-        satoshis: selectedUTXO.value,
-      };
-      return umtxo;
-    } catch (error: any) {
-      throw new Error(error.message);
-    }
+  static async fetchUMTXO(script_asm: string, tbc_amount: number,
+    network?: "testnet" | "mainnet" | string): Promise<tbc.Transaction.IUnspentOutput> {
+    const amount = apiInteger(parseDecimalToBigInt(tbc_amount, 6), 'TBC amount');
+    const list = await API.fetchUMTXOs(script_asm, network);
+    const selected = list.find(utxo => BigInt(utxo.satoshis) > amount && utxo.satoshis < 3200000000);
+    if (selected) return selected;
+    const balance = list.reduce((sum, utxo) => sum + BigInt(utxo.satoshis), 0n);
+    throw new Error(balance <= amount ? "Insufficient tbc balance" : "Please mergeUTXO");
   }
 
   /**
@@ -1337,46 +963,12 @@ class API {
    * @returns {Promise<tbc.Transaction.IUnspentOutput[]>} Returns a Promise that resolves to an array of UMTXOs.
    * @throws {Error} Throws an error if the request fails.
    */
-  static async fetchUMTXOs(
-    script_asm: string,
-    network?: "testnet" | "mainnet" | string
-  ): Promise<tbc.Transaction.IUnspentOutput[]> {
-    const multiScript = tbc.Script.fromASM(script_asm).toHex();
-
-    const script_hash = Buffer.from(
-      tbc.crypto.Hash.sha256(Buffer.from(multiScript, "hex")).toString("hex"),
-      "hex"
-    )
-      .reverse()
-      .toString("hex");
-    let base_url = network
-      ? API.getBaseURL(network)
-      : API.getBaseURL("mainnet");
-    const url = base_url + `utxo/scriptpubkeyhash/${script_hash}`;
-
-    try {
-      const response = await fetch(url);
-      if (!response.ok) {
-        throw new Error(`Failed to fetch UTXO: ${response.statusText}`);
-      }
-      const data = await response.json();
-      const utxoList = data.data.utxos;
-      if (utxoList.length === 0) {
-        throw new Error("The balance in the account is zero.");
-      }
-      const umtxos = utxoList.map((utxo: any) => {
-        return {
-          txId: utxo.txid,
-          outputIndex: utxo.index,
-          script: multiScript,
-          satoshis: utxo.value,
-        } as tbc.Transaction.IUnspentOutput;
-      });
-
-      return umtxos;
-    } catch (error: any) {
-      throw new Error(error.message);
-    }
+  static async fetchUMTXOs(script_asm: string, network?: "testnet" | "mainnet" | string): Promise<tbc.Transaction.IUnspentOutput[]> {
+    const script = tbc.Script.fromASM(script_asm).toHex();
+    const hash = tbc.crypto.Hash.sha256(Buffer.from(script, 'hex')).reverse().toString('hex');
+    const records = await fetchUtxoRecords(API.contractQuery(network), `utxo/scriptpubkeyhash/${hash}`);
+    if (!records.length) throw new Error("The balance in the account is zero.");
+    return API.plainUtxos(records, script);
   }
 
   /**
@@ -1400,12 +992,12 @@ class API {
       } else {
         umtxos = await this.fetchUMTXOs(script_asm);
       }
-      const amount_satoshis = Number(parseDecimalToBigInt(amount_tbc, 6));
+      const amount_satoshis = apiInteger(parseDecimalToBigInt(amount_tbc, 6), 'TBC amount');
 
-      let totalSatoshis = 0;
+      let totalSatoshis = 0n;
 
       for (const umtxo of umtxos) {
-        totalSatoshis += umtxo.satoshis;
+        totalSatoshis += BigInt(umtxo.satoshis);
       }
 
       if (totalSatoshis < amount_satoshis) {
@@ -1414,7 +1006,7 @@ class API {
 
       return umtxos;
     } catch (error: any) {
-      throw new Error(error.message);
+      throw error;
     }
   }
 
@@ -1428,61 +1020,10 @@ class API {
    * @returns {Promise<tbc.Transaction.IUnspentOutput[]>} Returns a Promise that resolves to an array of UMTXOs.
    * @throws {Error} Throws an error if the request fails.
    */
-  static async fetchFtUTXOS_multiSig(
-    contractTxid: string,
-    addressOrHash: string,
-    codeScript: string,
-    network?: "testnet" | "mainnet" | string
-  ): Promise<tbc.Transaction.IUnspentOutput[]> {
-    let base_url = network
-      ? API.getBaseURL(network)
-      : API.getBaseURL("mainnet");
-    let hash = "";
-    if (tbc.Address.isValid(addressOrHash)) {
-      const publicKeyHash =
-        tbc.Address.fromString(addressOrHash).hashBuffer.toString("hex");
-      hash = publicKeyHash + "00";
-    } else {
-      if (addressOrHash.length !== 40) {
-        throw new Error("Invalid address or hash");
-      }
-      hash = addressOrHash + "01";
-    }
-    try {
-      const url =
-        base_url + `ft/utxo/combinescript/${hash}/contract/${contractTxid}`;
-
-      const response = await fetch(url)
-        .then((response) => response.text())
-        .then((text) => {
-          const result = safeJSONParse(text);
-          return result;
-        });
-      const utxoList = response.data.utxos;
-      if (utxoList.length === 0) {
-        throw new Error("The ft balance in the account is zero.");
-      }
-      let sortedData: FTUnspentOutput[] = utxoList.sort(
-        (a: FTUnspentOutput, b: FTUnspentOutput) => {
-          if (a.ft_value < b.ft_value) return -1;
-          if (a.ft_value > b.ft_value) return 1;
-          return 0;
-        }
-      );
-      let ftutxos: tbc.Transaction.IUnspentOutput[] = [];
-      for (let i = 0; i < sortedData.length; i++) {
-        ftutxos.push({
-          txId: sortedData[i].txid,
-          outputIndex: sortedData[i].index,
-          script: codeScript,
-          satoshis: Number(sortedData[i].tbc_value),
-          ftBalance: sortedData[i].ft_value,
-        });
-      }
-      return ftutxos;
-    } catch (error: any) {
-      throw new Error(error.message);
-    }
+  static async fetchFtUTXOS_multiSig(contractTxid: string, addressOrHash: string, codeScript: string,
+    network?: "testnet" | "mainnet" | string): Promise<tbc.Transaction.IUnspentOutput[]> {
+    const list = await API.ftUtxos(contractTxid, addressOrHash, codeScript, network);
+    return list.sort((a, b) => a.ftBalance === b.ftBalance ? 0 : a.ftBalance! < b.ftBalance! ? -1 : 1);
   }
 
   /**
@@ -1496,89 +1037,10 @@ class API {
    * @returns {Promise<tbc.Transaction.IUnspentOutput[]>} Returns a Promise that resolves to an array of UMTXOs.
    * @throws {Error} Throws an error if the request fails.
    */
-  static async getFtUTXOS_multiSig(
-    contractTxid: string,
-    addressOrHash: string,
-    codeScript: string,
-    amount: bigint,
-    network?: "testnet" | "mainnet" | string
-  ): Promise<tbc.Transaction.IUnspentOutput[]> {
-    let base_url = network
-      ? API.getBaseURL(network)
-      : API.getBaseURL("mainnet");
-    let hash = "";
-    if (tbc.Address.isValid(addressOrHash)) {
-      const publicKeyHash =
-        tbc.Address.fromString(addressOrHash).hashBuffer.toString("hex");
-      hash = publicKeyHash + "00";
-    } else {
-      if (addressOrHash.length !== 40) {
-        throw new Error("Invalid address or hash");
-      }
-      hash = addressOrHash + "01";
-    }
-    try {
-      const url =
-        base_url + `ft/utxo/combinescript/${hash}/contract/${contractTxid}`;
-
-      const response = await fetch(url)
-        .then((response) => response.text())
-        .then((text) => {
-          const result = safeJSONParse(text);
-          return result;
-        });
-      const utxoList = response.data.utxos;
-      if (utxoList.length === 0) {
-        throw new Error("The ft balance in the account is zero.");
-      }
-      let sortedData: FTUnspentOutput[] = utxoList.sort(
-        (a: FTUnspentOutput, b: FTUnspentOutput) => {
-          if (a.ft_value < b.ft_value) return -1;
-          if (a.ft_value > b.ft_value) return 1;
-          return 0;
-        }
-      );
-      let ftutxos: tbc.Transaction.IUnspentOutput[] = [];
-      for (let i = 0; i < sortedData.length; i++) {
-        ftutxos.push({
-          txId: sortedData[i].txid,
-          outputIndex: sortedData[i].index,
-          script: codeScript,
-          satoshis: Number(sortedData[i].tbc_value),
-          ftBalance: sortedData[i].ft_value,
-        });
-      }
-      const ftBalanceArray: bigint[] = ftutxos.map((item) =>
-        BigInt(item.ftBalance!)
-      );
-
-      const totalBalance = ftBalanceArray.reduce(
-        (sum, balance) => sum + balance,
-        0n
-      );
-      if (totalBalance < amount) {
-        throw new Error("Insufficient FT balance");
-      }
-
-      if (ftutxos.length <= 5) {
-        return ftutxos;
-      }
-
-      const result_five = findMinFiveSum(ftBalanceArray, amount);
-      if (result_five) {
-        return [
-          ftutxos[result_five[0]],
-          ftutxos[result_five[1]],
-          ftutxos[result_five[2]],
-          ftutxos[result_five[3]],
-          ftutxos[result_five[4]],
-        ];
-      } else {
-        throw new Error("Please merge MultiSig UTXO");
-      }
-    } catch (error: any) {
-      throw new Error(error.message);
-    }
+  static async getFtUTXOS_multiSig(contractTxid: string, addressOrHash: string, codeScript: string,
+    amount: bigint, network?: "testnet" | "mainnet" | string): Promise<tbc.Transaction.IUnspentOutput[]> {
+    return API.selectFtUtxos(contractTxid, addressOrHash, codeScript, amount, 5, network,
+      "Insufficient FT balance", "Please merge MultiSig UTXO");
   }
 
   static async fetchBlockHeaders(
@@ -1680,19 +1142,8 @@ class API {
       : API.getBaseURL("mainnet");
     const url = base_url + `frozenUtxo/address/${address}/piggyBank`;
     try {
-      const response = await fetch(url);
-      if (!response.ok) {
-        throw new Error(
-          `Failed to fetch frozen UTXO list: ${response.statusText}`
-        );
-      }
-      const data = (await response.json()).data.utxos;
-      let list = data.map((utxo: any) => ({
-        txId: utxo.txid,
-        outputIndex: utxo.index,
-        script: "",
-        satoshis: utxo.value,
-      }));
+      const records = await fetchUtxoRecords(new ContractQuery(''), url);
+      let list = API.plainUtxos(records, "");
       const batchSize = 5;
       list = await fetchInBatches<
         tbc.Transaction.IUnspentOutput,
@@ -1712,7 +1163,7 @@ class API {
       );
       return list;
     } catch (error: any) {
-      throw new Error(error.message);
+      throw error;
     }
   }
 
@@ -1817,8 +1268,15 @@ class API {
     contractTxid: string,
     addressOrHash: string,
     codeScript: string,
-    network?: "testnet" | "mainnet" | string
+    network?: "testnet" | "mainnet" | string,
+    batchSize?: number
   ): Promise<any[]> {
+    return API.coinUtxos(contractTxid, addressOrHash, codeScript, network,
+      batchSize === undefined ? {} : { limit: batchSize, singlePage: true });
+  }
+
+  private static async coinUtxos(contractTxid: string, addressOrHash: string, codeScript: string,
+    network?: string, options: UtxoRequest = {}): Promise<any[]> {
     let base_url = network
       ? API.getBaseURL(network)
       : API.getBaseURL("mainnet");
@@ -1835,12 +1293,12 @@ class API {
     }
     const url =
       base_url + `stablecoin/utxo/combinescript/${hash}/stablecoinid/${contractTxid}`;
-    const data = await API.coinData(url);
-    if (!Array.isArray(data.utxos)) throw new Error("Coin API success response is missing a UTXO array");
-    if (data.utxos.length === 0) {
+    const records = await fetchUtxoRecords({ data: path => API.coinData(path) }, url,
+      { ...options, arrayError: "Coin API success response is missing a UTXO array" });
+    if (records.length === 0) {
       throw new Error("The ft balance in the account is zero.");
     }
-    return data.utxos.map((utxo: any) => {
+    return records.map((utxo: any) => {
       if (!utxo || typeof utxo.txid !== "string" || !/^[a-fA-F0-9]{64}$/.test(utxo.txid)) {
         throw new Error("Coin API returned an invalid UTXO transaction id");
       }
@@ -1856,61 +1314,18 @@ class API {
     });
   }
 
-  static async fetchCoinUTXOs(
-    contractTxid: string,
-    addressOrHash: string,
-    amount: bigint,
-    codeScript: string,
-    network?: "testnet" | "mainnet" | string,
-    number?: number
-  ): Promise<tbc.Transaction.IUnspentOutput[]> {
-    if (number !== undefined && (number <= 0 || !Number.isSafeInteger(number))) {
-      throw new Error("Number must be a positive integer greater than 0");
-    }
-    if (typeof amount !== "bigint" || amount <= 0n) {
+  static async fetchCoinUTXOs(contractTxid: string, addressOrHash: string, amount: bigint, codeScript: string,
+    network?: "testnet" | "mainnet" | string, number?: number): Promise<tbc.Transaction.IUnspentOutput[]> {
+    if (number !== undefined && (!Number.isSafeInteger(number) || number < 1 || number > 1000))
+      throw new Error("Number must be a positive integer from 1 to 1000");
+    if (typeof amount !== "bigint" || amount <= 0n)
       throw new Error("Coin amount must be a positive bigint in atomic units");
-    }
+    const fragmented = number === undefined ? "Insufficient Coinbalance, please merge Coin UTXOs"
+      : "Insufficient Coinbalance within number limit, please merge Coin UTXOs or increase number";
     try {
-      const coinutxolist = await API.fetchCoinUTXOList(
-        contractTxid,
-        addressOrHash,
-        codeScript,
-        network
-      );
-      coinutxolist.sort((a, b) => a.ftBalance === b.ftBalance ? 0 : b.ftBalance > a.ftBalance ? 1 : -1);
-
-      const maxCount = number ?? coinutxolist.length;
-      let sumBalance = BigInt(0);
-      const coinutxos: tbc.Transaction.IUnspentOutput[] = [];
-
-      for (let i = 0; i < coinutxolist.length && i < maxCount; i++) {
-        sumBalance += BigInt(coinutxolist[i].ftBalance);
-        coinutxos.push(coinutxolist[i]);
-        if (sumBalance >= amount) {
-          break;
-        }
-      }
-
-      if (sumBalance < amount) {
-        const totalBalance = coinutxolist.reduce(
-          (sum, utxo) => sum + BigInt(utxo.ftBalance),
-          BigInt(0)
-        );
-
-        if (totalBalance >= amount) {
-          if (number !== undefined) {
-            throw new Error(
-              "Insufficient Coinbalance within number limit, please merge Coin UTXOs or increase number"
-            );
-          }
-          throw new Error("Insufficient Coinbalance, please merge Coin UTXOs");
-        }
-        throw new Error("Coinbalance not enough!");
-      }
-      return coinutxos;
-    } catch (error: any) {
-      throw error;
-    }
+      const list = await API.coinUtxos(contractTxid, addressOrHash, codeScript, network, { target: amount, limit: number });
+      return API.selectFtInputs(list, amount, number ?? list.length, "Coinbalance not enough!", fragmented);
+    } catch (error) { selectionError(error, "Coinbalance not enough!", fragmented); }
   }
 
   

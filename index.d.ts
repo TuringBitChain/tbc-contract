@@ -666,6 +666,7 @@ export class API {
     addressOrHash: string,
     codeScript: string,
     network?: "testnet" | "mainnet" | string,
+    batchSize?: number,
   ): Promise<Transaction.IUnspentOutput[]>;
   static fetchFtUTXO(
     contractTxid: string,
@@ -706,6 +707,9 @@ export class API {
     contractTxid: string,
     network?: "testnet" | "mainnet" | string,
   ): Promise<Transaction.IUnspentOutput>;
+  /** All legacy LP outputs, or one bounded merge batch when batchSize is supplied. */
+  static fetchFtlpUTXOList(ftlpCode: string, network?: "testnet" | "mainnet" | string,
+    batchSize?: number): Promise<Transaction.IUnspentOutput[]>;
   static fetchFtlpBalance(
     ftlpCode: string,
     network?: "testnet" | "mainnet" | string,
@@ -826,6 +830,7 @@ export class API {
     addressOrHash: string,
     codeScript: string,
     network?: "testnet" | "mainnet" | string,
+    batchSize?: number,
   ): Promise<Transaction.IUnspentOutput[]>;
   static fetchCoinUTXOs(
     contractTxid: string,
@@ -1712,7 +1717,7 @@ export class poolNFT2 {
     amount: bigint,
   ): Promise<Transaction.IUnspentOutput>;
   fetchFtlpBalance(address: string): Promise<bigint>;
-  fetchFtlpUTXOList(address: string): Promise<Transaction.IUnspentOutput[]>;
+  fetchFtlpUTXOList(address: string, batchSize?: number): Promise<Transaction.IUnspentOutput[]>;
   fetchFtlpLockTime(
     address: string,
   ): Promise<Array<{ ftBalance: bigint; lockTime: number }>>;

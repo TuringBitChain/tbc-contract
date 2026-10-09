@@ -1,5 +1,6 @@
 import * as tbc from 'tbc-lib-js';
 import { ContractQuery, apiHex, apiNumber, apiString, apiTxid } from './contract-query';
+import { fetchUtxoRecords } from './utxo-query';
 
 /** Indexed metadata accepted by TBC721 Standard.initialize(). */
 export interface TBC721StandardInfo {
@@ -57,9 +58,9 @@ async function fetchTxos(query: ContractQuery, params: { script: string; txId?: 
   const scriptHash = Buffer.from(tbc.crypto.Hash.sha256(Buffer.from(script, 'hex'))).reverse().toString('hex');
   // Mint NHold slots are ordinary outputs and use the shared UTXO endpoint.
   const path = txId === undefined ? 'nft/utxo' : 'utxo';
-  const data = await query.data(`${path}/scriptpubkeyhash/${scriptHash}`);
-  if (!Array.isArray(data.utxos)) throw new Error('TBC721 Standard API: missing UTXO array');
-  const outputs: tbc.Transaction.IUnspentOutput[] = data.utxos.map((item: any) => {
+  const records = await fetchUtxoRecords(query, `${path}/scriptpubkeyhash/${scriptHash}`,
+    { arrayError: 'TBC721 Standard API: missing UTXO array' });
+  const outputs: tbc.Transaction.IUnspentOutput[] = records.map((item: any) => {
     if (!item || typeof item !== 'object' || Array.isArray(item))
       throw new Error('TBC721 Standard API: invalid UTXO record');
     const outputIndex = apiNumber(item.index === undefined ? item.vout : item.index, 'NFT UTXO index', 0xffffffff);

@@ -18,6 +18,8 @@ import {
   selectTokenUtxos,
 } from './contract-query';
 import type { ContractTokenUtxo } from './contract-query';
+import { fetchUtxoRecords, indexError, selectionError } from './utxo-query';
+import type { UtxoRequest } from './utxo-query';
 
 /** Current TBC AMM state, decoded from the indexed transaction. */
 export interface TBCAMMInfo {
@@ -166,6 +168,8 @@ export async function fetchTbcAmmInput(
 
 /** Accepts the canonical field and the historical alias, rejecting conflicts. */
 function aliasedInteger(record: any, field: string, alias: string): bigint {
+  if (!record || typeof record !== 'object' || Array.isArray(record))
+    throw new Error('API: invalid LP UTXO record');
   const value = apiInteger(record[field] ?? record[alias], field);
   if (record[field] !== undefined && record[alias] !== undefined) {
     if (apiInteger(record[alias], alias) !== value) {
@@ -179,15 +183,19 @@ export async function fetchTbc20LpUtxoList(
   query: ContractQuery,
   codeScript: string
 ): Promise<TBC20LPUtxo[]> {
+  return readLpUtxos(query, codeScript);
+}
+
+async function readLpUtxos(
+  query: ContractQuery, codeScript: string, options: UtxoRequest = {},
+): Promise<TBC20LPUtxo[]> {
   const script = apiHex(codeScript, 'TBC20 LP Code');
   const descriptor = TBC20LP.parseCode(script);
   const scriptHash = tbc.crypto.Hash.sha256(Buffer.from(script, 'hex')).reverse().toString('hex');
-  const data = await query.data(`pool/lputxo/scriptpubkeyhash/${scriptHash}`);
-  // The index returns null when no LP outputs remain after liquidity is removed.
-  const records = data.utxos === null ? [] : data.utxos;
-  if (!Array.isArray(records)) throw new Error('API: LP UTXOs must be an array');
+  const records = await fetchUtxoRecords(query, `pool/lputxo/scriptpubkeyhash/${scriptHash}`,
+    { ...options, allowNull: true, arrayError: 'API: LP UTXOs must be an array' });
   const seen = new Set<string>();
-  const utxos = records.map((record: any) => {
+  let utxos = records.map((record: any) => {
     const balance = aliasedInteger(record, 'lp_balance', 'ftBalance');
     const value = aliasedInteger(record, 'tbc_balance', 'value');
     const outputIndex = aliasedInteger(record, 'index', 'vout');
@@ -202,6 +210,11 @@ export async function fetchTbc20LpUtxoList(
     seen.add(outpoint);
     return { utxo, record };
   });
+  if (options.target !== undefined) {
+    const selected = new Set(selectTokenUtxos(utxos.map(item => item.utxo), options.target, options.limit!).map(
+      utxo => `${utxo.txId}:${utxo.outputIndex}`));
+    utxos = utxos.filter(item => selected.has(`${item.utxo.txId}:${item.utxo.outputIndex}`));
+  }
   const result: TBC20LPUtxo[] = [];
   for (let start = 0; start < utxos.length; start += 8) {
     result.push(...await Promise.all(utxos.slice(start, start + 8).map(async (
@@ -266,8 +279,18 @@ export async function fetchTbc20LpUtxos(
   if (amountRaw !== undefined && (typeof amountRaw !== 'bigint' || amountRaw <= 0n)) {
     throw new Error('API: LP amountRaw must be a positive bigint');
   }
-  const utxos = await fetchTbc20LpUtxoList(query, codeScript);
-  return selectTokenUtxos(utxos, amountRaw, maxInputs);
+  try {
+    const utxos = await readLpUtxos(query, codeScript,
+      amountRaw === undefined ? {} : { target: amountRaw, limit: maxInputs });
+    try { return selectTokenUtxos(utxos, amountRaw, maxInputs); }
+    catch (error) {
+      if (amountRaw === undefined || !indexError(error, 'TOKEN_INPUTS_INCOMPATIBLE')) throw error;
+      return selectTokenUtxos(await readLpUtxos(query, codeScript), amountRaw, maxInputs);
+    }
+  } catch (error) {
+    selectionError(error, 'Contract API: insufficient token balance',
+      'Contract API: balance is fragmented across the input limit; please merge LP UTXOs');
+  }
 }
 
 /** Resolves nonzero parent Tape slots, including the Pool used for LP issuance. */
