@@ -6,6 +6,14 @@ TBC HTLC 支持 TBC、FT、StableCoin、TBC20 Standard 和 TBC20 Stablecoin。`d
 
 `ftAmount` 保留现有的固定六位小数换算：`"1"` 表示 `1_000_000` 个代币最小单位。代币自身 decimal 不会被自动读取；对其他精度的代币，请先将目标最小单位数量用字符串换算成六位小数参数。部署支持最多 5 个同种代币输入，加 1 个手续费输入。TBC20 Stablecoin 会保留 Tape 中的锁定时间，领取时设置相应的 nLockTime 和 sequence，退款时取 TBC20 Stablecoin 与 TBC HTLC 锁定时间的较大值；非零高度锁与时间戳锁不能混合。
 
+所有部署接口现在生成 **v2 脚本**（`TBCHTLC.SCRIPT_VERSION === 2`），原生 TBC 与代币部署的 0 号输出均在领取分支开头执行 `OP_SIZE 20 OP_EQUALVERIFY`，要求原像恰好 32 字节。ASM 中 `20` 是十六进制 `0x20`，序列化为 `82 01 20 88`，增加 4 字节。退款分支和解锁栈格式不变。
+
+四个接收 `secret` 的接口（`fillSigWithdraw`、`withdrawWithSign`、`fillSigWithdrawTbcHtlcToken`、`withdrawTbcHtlcTokenWithSign`）默认要求 64 个十六进制字符，不带 `0x`，支持大小写。哈希锁仍为原像字节的 SHA256；部署时只有哈希，无法检查未公开的原像长度。
+
+已有链上输出不会升级。处理已部署的 v1 HTLC 时，仍使用真实旧 UTXO 的脚本签名；上述四个领取接口可在最后显式传 `scriptVersion = 1`，兼容历史非 32 字节原像（仍须为完整字节的 hex）。退款接口原样兼容。新部署没有 v1 选项；即使领取时传 1，也不能绕过 v2 锁定脚本的长度检查。应用应记录部署版本；旧脚本以 `OP_IF OP_SHA256` 开头，v2 以 `OP_IF OP_SIZE 20 OP_EQUALVERIFY OP_SHA256` 开头。
+
+跨链对端也必须要求恰好 32 字节，并协调上线；仅修改 TBC 一侧不能保证两个方向的原像规则一致。
+
 下面展示 TBC20 Standard 与 TBC20 Stablecoin 祖交易证明的准备方式；后面的完整示例使用 FT 证明。
 
 ```ts

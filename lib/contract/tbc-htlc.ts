@@ -16,7 +16,29 @@ import {
 } from "../util/common/contractToken";
 import { TBC20StablecoinCodec } from "../util/tbc20-stablecoin/tbc20-stablecoin-codec";
 export type TBCHTLCTokenProof = ContractTokenProof;
+export type TBCHTLCScriptVersion = 1 | 2;
+/** All deployment functions create v2 HTLCs with a 32-byte preimage. */
+export const SCRIPT_VERSION = 2;
 const stableCoin = require("./stableCoin");
+
+const validateSecret = (secret: string, scriptVersion: TBCHTLCScriptVersion): void => {
+  if (scriptVersion !== 1 && scriptVersion !== 2) {
+    throw new Error("Invalid HTLC script version");
+  }
+  if (typeof secret !== "string" || !/^(?:[0-9a-fA-F]{2})*$/.test(secret)) {
+    throw new Error("Invalid secret hex string");
+  }
+  if (scriptVersion === 2 && secret.length !== 64) {
+    throw new Error("Invalid secret length: expected exactly 32 bytes (64 hex characters)");
+  }
+};
+
+const withdrawUnlock = (sig: string, publicKey: string, secret: string): tbc.Script =>
+  new tbc.Script()
+    .add(Buffer.from(sig, "hex"))
+    .add(Buffer.from(publicKey, "hex"))
+    .add(Buffer.from(secret, "hex"))
+    .add(tbc.Opcode.OP_TRUE);
 
 const SUPPORTED_FT_CODE_LENGTHS: readonly number[] = [
   FT_V2_CODE_LENGTH,
@@ -166,15 +188,16 @@ export function fillSigWithdraw(
   secret: string,
   sig: string,
   publicKey: string,
+  scriptVersion: TBCHTLCScriptVersion = SCRIPT_VERSION,
 ): string {
+  validateSecret(secret, scriptVersion);
   if (!_isValidHexString(withdrawTxRaw))
     throw new Error("Invalid WithdrawTxRaw hex string");
   if (!tbc.PublicKey.isValid(publicKey)) throw new Error("Invalid PublicKey");
   if (!_isValidHexString(sig)) throw new Error("Invalid Signature");
 
   const tx = new tbc.Transaction(withdrawTxRaw);
-  const scriptASM = `${sig} ${publicKey} ${secret} 1`;
-  tx.setInputScript({ inputIndex: 0 }, tbc.Script.fromASM(scriptASM));
+  tx.setInputScript({ inputIndex: 0 }, withdrawUnlock(sig, publicKey, secret));
   const txraw = tx.uncheckedSerialize();
   return txraw;
 }
@@ -205,7 +228,7 @@ function getCode(
   const writer = new tbc.encoding.BufferWriter();
   const timelockHex = writer.writeUInt32LE(timelock).toBuffer().toString("hex");
   const script = tbc.Script.fromASM(
-    `OP_IF OP_SHA256 ${hashlock} OP_EQUALVERIFY OP_DUP OP_HASH160 ${receiverPubHash} OP_ELSE ${timelockHex} OP_BIN2NUM OP_2 OP_PUSH_META OP_BIN2NUM OP_2DUP OP_GREATERTHAN OP_NOTIF OP_2DUP 0065cd1d OP_GREATERTHANOREQUAL OP_IF 0065cd1d OP_GREATERTHANOREQUAL OP_VERIFY OP_LESSTHANOREQUAL OP_ELSE OP_2DROP OP_DROP OP_TRUE OP_ENDIF OP_ELSE OP_FALSE OP_ENDIF OP_VERIFY OP_6 OP_PUSH_META 24 OP_SPLIT OP_NIP OP_BIN2NUM ffffffff OP_NUMNOTEQUAL OP_VERIFY OP_DUP OP_HASH160 ${senderPubHash} OP_ENDIF OP_EQUALVERIFY OP_CHECKSIG`,
+    `OP_IF OP_SIZE 20 OP_EQUALVERIFY OP_SHA256 ${hashlock} OP_EQUALVERIFY OP_DUP OP_HASH160 ${receiverPubHash} OP_ELSE ${timelockHex} OP_BIN2NUM OP_2 OP_PUSH_META OP_BIN2NUM OP_2DUP OP_GREATERTHAN OP_NOTIF OP_2DUP 0065cd1d OP_GREATERTHANOREQUAL OP_IF 0065cd1d OP_GREATERTHANOREQUAL OP_VERIFY OP_LESSTHANOREQUAL OP_ELSE OP_2DROP OP_DROP OP_TRUE OP_ENDIF OP_ELSE OP_FALSE OP_ENDIF OP_VERIFY OP_6 OP_PUSH_META 24 OP_SPLIT OP_NIP OP_BIN2NUM ffffffff OP_NUMNOTEQUAL OP_VERIFY OP_DUP OP_HASH160 ${senderPubHash} OP_ENDIF OP_EQUALVERIFY OP_CHECKSIG`,
   );
   return script;
 }
@@ -257,7 +280,9 @@ export function withdrawWithSign(
   receiver: string,
   htlcUtxo: tbc.Transaction.IUnspentOutput,
   secret: string,
+  scriptVersion: TBCHTLCScriptVersion = SCRIPT_VERSION,
 ) {
+  validateSecret(secret, scriptVersion);
   if (!tbc.Address.isValid(receiver)) {
     throw new Error("Invalid receiver address");
   }
@@ -269,9 +294,8 @@ export function withdrawWithSign(
 
   const privateKeyObj = new tbc.PrivateKey(privateKey);
   const publicKey = privateKeyObj.toPublicKey().toHex();
-  const sig = tx.getSignature(0, privateKeyObj);
-  const scriptASM = `${sig} ${publicKey} ${secret} OP_TRUE`;
-  tx.setInputScript({ inputIndex: 0 }, tbc.Script.fromASM(scriptASM));
+  const sig = tx.getSignature(0, privateKeyObj) as string;
+  tx.setInputScript({ inputIndex: 0 }, withdrawUnlock(sig, publicKey, secret));
   const txraw = tx.uncheckedSerialize();
   return txraw;
 }
@@ -561,15 +585,14 @@ export function fillSigWithdrawTbcHtlcToken(
   secret: string,
   deployTX: tbc.Transaction,
   prepreTxData: TBCHTLCTokenProof,
+  scriptVersion: TBCHTLCScriptVersion = SCRIPT_VERSION,
 ): string {
+  validateSecret(secret, scriptVersion);
   if (!_isValidHexString(withdrawRaw)) {
     throw new Error("Invalid withdrawRaw hex string");
   }
   if (!tbc.PublicKey.isValid(publicKey)) {
     throw new Error("Invalid publicKey");
-  }
-  if (!_isValidHexString(secret)) {
-    throw new Error("Invalid secret hex string");
   }
   if (!isTokenProof(prepreTxData)) {
     throw new Error("Invalid token ancestor proof");
@@ -588,7 +611,7 @@ export function fillSigWithdrawTbcHtlcToken(
   // [0] TBC HTLC unlock
   tx.setInputScript(
     { inputIndex: 0 },
-    tbc.Script.fromASM(`${sigs[0]} ${publicKey} ${secret} OP_TRUE`),
+    withdrawUnlock(sigs[0], publicKey, secret),
   );
 
   // [1] FT Code unlock via getFTunlockSwap (callback to avoid early sig commit)
@@ -902,15 +925,14 @@ export function withdrawTbcHtlcTokenWithSign(
   prepreTxData: TBCHTLCTokenProof,
   utxo: tbc.Transaction.IUnspentOutput,
   secret: string,
+  scriptVersion: TBCHTLCScriptVersion = SCRIPT_VERSION,
 ): string {
+  validateSecret(secret, scriptVersion);
   if (!tbc.Address.isValid(receiver)) {
     throw new Error("Invalid receiver address");
   }
   if (!isTokenProof(prepreTxData)) {
     throw new Error("Invalid token ancestor proof");
-  }
-  if (!_isValidHexString(secret)) {
-    throw new Error("Invalid secret hex string");
   }
 
   const ftCodeLen = ftutxo.script.length / 2;
@@ -964,8 +986,8 @@ export function withdrawTbcHtlcTokenWithSign(
   // commits to the final tx state (after tx.change recomputes and tx.sign
   // fills the P2PKH input). See TBCLOP.matchOrder for the same pattern.
   tx.setInputScript({ inputIndex: 0 }, (currentTX) => {
-    const sig = currentTX.getSignature(0, privateKeyObj);
-    return tbc.Script.fromASM(`${sig} ${publicKey} ${secret} OP_TRUE`);
+    const sig = currentTX.getSignature(0, privateKeyObj) as string;
+    return withdrawUnlock(sig, publicKey, secret);
   });
 
   // [1] FT Code unlock via getFTunlockSwap

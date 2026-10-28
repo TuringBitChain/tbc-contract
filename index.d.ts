@@ -2228,7 +2228,11 @@ export class TBCLOP {
 /** Legacy proof hex or authenticated ancestor transactions for modern tokens. */
 export type TBCHTLCTokenProof = string | TBC20StandardAncestorResolver;
 
+/** v1 is only for spending existing HTLCs without a preimage length check. */
+export type TBCHTLCScriptVersion = 1 | 2;
+
 export namespace TBCHTLC {
+  export const SCRIPT_VERSION: 2;
   export function deployTbcHtlc(
     sender: string,
     receiver: string,
@@ -2260,6 +2264,8 @@ export namespace TBCHTLC {
     secret: string,
     sig: string,
     publicKey: string,
+    /** Defaults to v2 (32-byte hex secret); use 1 only for existing v1 outputs. */
+    scriptVersion?: TBCHTLCScriptVersion,
   ): string;
 
   export function fillSigRefund(
@@ -2283,6 +2289,8 @@ export namespace TBCHTLC {
     receiver: string,
     htlcUtxo: Transaction.IUnspentOutput,
     secret: string,
+    /** Defaults to v2 (32-byte hex secret); use 1 only for existing v1 outputs. */
+    scriptVersion?: TBCHTLCScriptVersion,
   ): string;
 
   export function refundWithSign(
@@ -2327,6 +2335,8 @@ export namespace TBCHTLC {
     secret: string,
     deployTX: Transaction,
     prepreTxData: TBCHTLCTokenProof,
+    /** Defaults to v2 (32-byte hex secret); use 1 only for existing v1 outputs. */
+    scriptVersion?: TBCHTLCScriptVersion,
   ): string;
 
   export function refundTbcHtlcToken(
@@ -2368,6 +2378,8 @@ export namespace TBCHTLC {
     prepreTxData: TBCHTLCTokenProof,
     utxo: Transaction.IUnspentOutput,
     secret: string,
+    /** Defaults to v2 (32-byte hex secret); use 1 only for existing v1 outputs. */
+    scriptVersion?: TBCHTLCScriptVersion,
   ): string;
 
   export function refundTbcHtlcTokenWithSign(
