@@ -34,8 +34,8 @@ const addressB = "RECIPIENT_ADDRESS";
 
 ```ts
 const token = new TBC20Standard({
-  name: "Chain Token",
-  symbol: "CHN",
+  name: "图灵代币",
+  symbol: "图灵",
   supply: "1000",
   decimal: 6,
 });
@@ -48,9 +48,10 @@ console.log(token.declaredSupplyRaw); // 1000000000n
 - `supply` 和 `transfer` 金额必须是字符串，不能传 `number`、科学计数法或带空格的值。
 - `decimal` 必须是 `0-18` 的整数，默认值为 `0`。
 - 每个 Tape 金额槽、metadata 声明供应量和位置式人类可读金额的 raw 上限为 `2^63-1`。一个 Token 输出的余额是最多6个槽的和，因此聚合余额可以大于该值。
-- `name` 必须是非空、NFC 规范化的 UTF-8 字符串。
-- `symbol` 必须是无空格的可打印 ASCII 字符串。
-- `name` 与 `symbol` 编码后的总字节数不能超过53字节。
+- `name` 与 `symbol` 都必须是非空、NFC 规范化的有效 Unicode 字符串，使用 UTF-8 编码，支持中文，允许空格。
+- `name` 与 `symbol` 编码后的总字节数不能超过53字节（常用汉字通常占3字节）。
+
+已有 ASCII symbol 的编码保持不变。解析中文 symbol 的 SDK、索引器和钱包也需要使用 UTF-8；旧版仅支持 ASCII 的解析器需要同步升级。
 
 `name`、`symbol`、`supply` 是 SDK/indexer metadata。官方 SDK 会在状态迁移中保留这些 Tape extension 字节，但当前锁定脚本不认证其内容，也不把 `supply` 强制为共识发行上限。应用识别 Token 时应使用可信的 Code identity 或规范创世 `txid:vout`，不能只比较名称或符号。
 
