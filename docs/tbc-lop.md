@@ -18,7 +18,9 @@ const signed = order.fillSigsMakeBuyOrder(
 );
 ```
 
-Token/Token 订单包含父交易见证、输出栈索引和续单字段校验；Code 为 1332 字节，数据尾部为 180 字节。撮合输出顺序为 **B 收款/手续费、A 收款/手续费、TBC 找零、可选续单及 Code/Tape**。订单 Code 在部署后保持固定。
+新建的 TBC/Token 和 Token/Token 买卖单在撮合时逐槽验证结算、手续费及续单 Tape 的六个金额均为非负。TBC/Token 买单和卖单的完整 Code 分别为 1074 和 1010 字节。Token/Token 买卖单的完整 Code 仍为 1332 字节，包含 180 字节订单数据。链上已有订单继续执行创建时的 Code。
+
+Token/Token 撮合的输出顺序为 **B 收款及手续费、A 收款及手续费、TBC 找零、可选续单及其 Code/Tape**。两方均校验续单的资产对，续单所属的一方还校验持有人、费率和价格。
 
 运行 `npm run test:tbc-lop` 可离线执行真实合约脚本测试，无需网络或广播。
 

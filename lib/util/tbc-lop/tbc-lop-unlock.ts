@@ -1,4 +1,5 @@
 import * as tbc from "tbc-lib-js"
+import { getOrderPartialOffset, isTokenOrderSize } from "./order-template";
 import { modernCodeOffsets } from "./token";
 import {
     FT_V2_CODE_LENGTH,
@@ -15,14 +16,6 @@ const vliLength = '10';
 const inputsLength = '28';
 const amountLength = '08';
 const hashLength = '20';
-
-const buyCodeLength = 960 + 114;
-const sellCodeLength = 832 + 114;
-const tokenOrderCodeLength = 1152 + 180;
-const buyPartialOffset = 960;
-const sellPartialOffset = 832;
-const tokenOrderPartialOffset = 1152;
-
 
 export function getPreTxData(tx: tbc.Transaction, vout: number, contractOutputNumber: number): string {
     const writer = new tbc.encoding.BufferWriter();
@@ -66,10 +59,7 @@ export function getPreTxData(tx: tbc.Transaction, vout: number, contractOutputNu
 
         // Determine how to split the script (partial hash vs suffix)
         if (isCurrentContract) {
-            let partialOffset = 0;
-            if (len === buyCodeLength) partialOffset = buyPartialOffset;
-            else if (len === sellCodeLength) partialOffset = sellPartialOffset;
-            else if (len === tokenOrderCodeLength) partialOffset = tokenOrderPartialOffset;
+            const partialOffset = getOrderPartialOffset(len);
             // Special handling for the specific contract output being unlocked
             partialhash = partialSha256.calculate_partial_hash(lockingscript.subarray(0, partialOffset));
             suffixdata = lockingscript.subarray(partialOffset);
@@ -120,7 +110,7 @@ export function getPreTxData(tx: tbc.Transaction, vout: number, contractOutputNu
         }
     }
     // Token/Token covenant authenticates twelve four-field parent output records.
-    const outputSlots = tx.outputs[vout].script.toBuffer().length === tokenOrderCodeLength ? 12 : 10;
+    const outputSlots = isTokenOrderSize(tx.outputs[vout].script.toBuffer().length) ? 12 : 10;
     for (let i = tx.outputs.length; i < outputSlots; i++) {
         writer.write(Buffer.from("00", 'hex'));
         writer.write(Buffer.from("00", 'hex'));
@@ -140,13 +130,10 @@ export function getCurrentTxOutputsData(tx: tbc.Transaction, fixedOutputCount = 
         const len = lockingscript.length;
         const size = getSize(len);
 
-        let partialOffset = modernCodeOffsets.get(len) ?? 0;
+        let partialOffset = modernCodeOffsets.get(len) ?? getOrderPartialOffset(len);
         if (len === FT_V2_CODE_LENGTH) partialOffset = FT_V2_PARTIAL_OFFSET;
         else if (len === LEGACY_COIN_CODE_LENGTH) partialOffset = LEGACY_COIN_PARTIAL_OFFSET;
         else if (len === FT_V4_CODE_LENGTH) partialOffset = FT_V4_PARTIAL_OFFSET;
-        else if (len === buyCodeLength) partialOffset = buyPartialOffset;
-        else if (len === sellCodeLength) partialOffset = sellPartialOffset;
-        else if (len === tokenOrderCodeLength) partialOffset = tokenOrderPartialOffset;
 
         const isSpecial = partialOffset > 0;
         let partialhash: string;
