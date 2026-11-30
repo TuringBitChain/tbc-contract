@@ -1,4 +1,5 @@
 import * as tbc from 'tbc-lib-js';
+import { encodePartialHashSize } from '../common/partialHashSize';
 import {
     FT_V1_PARTIAL_OFFSET,
     getFTPartialOffsetByLength,
@@ -402,15 +403,6 @@ export function getLengthHex(length: number): Buffer {
     }
 }
 
-/**
- * Converts the size of data to a little-endian buffer.
- * @param length - The length of the data.
- * @returns A buffer representing the size in little-endian format.
- */
 export function getSize(length: number): Buffer {
-    if (length < 256) {
-        return Buffer.from(length.toString(16).padStart(2, '0'), 'hex');
-    } else {
-        return Buffer.from(length.toString(16).padStart(4, '0'), 'hex').reverse();
-    }
+    return encodePartialHashSize(length);
 }

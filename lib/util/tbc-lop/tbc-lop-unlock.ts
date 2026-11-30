@@ -1,4 +1,5 @@
 import * as tbc from "tbc-lib-js"
+import { encodePartialHashSize } from '../common/partialHashSize';
 import { getOrderPartialOffset, isTokenOrderSize } from "./order-template";
 import { modernCodeOffsets } from "./token";
 import {
@@ -211,11 +212,7 @@ export function getNumberHex(num: number): Buffer {
 }
 
 export function getSize(length: number): Buffer {
-    if (length < 256) {
-        return Buffer.from(length.toString(16).padStart(2, '0'), 'hex');
-    } else {
-        return Buffer.from(length.toString(16).padStart(4, '0'), 'hex').reverse();
-    }
+    return encodePartialHashSize(length);
 }
 
 export function getLengthHex(length: number): Buffer {

@@ -3,6 +3,7 @@ import {
   getPreTxData,
   getCurrentTxOutputsData,
   getLengthHex,
+  getSize,
 } from "../util/tbc-lop/tbc-lop-unlock";
 import {
   buildUTXO,
@@ -110,9 +111,7 @@ const validateCoinInputLockTimes = (
 };
 
 const getFtCodeSizeHex = (codeScript: string): string => {
-  return Buffer.from((codeScript.length / 2).toString(16).padStart(4, "0"), "hex")
-    .reverse()
-    .toString("hex");
+  return getSize(codeScript.length / 2).toString("hex");
 };
 
 // Match transactions put fee change before optional continuation outputs.

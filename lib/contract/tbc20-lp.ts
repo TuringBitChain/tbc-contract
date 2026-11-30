@@ -12,7 +12,7 @@ export interface TBC20LPCodeOptions {
 }
 
 export interface TBC20LPCodeDescriptor extends TBC20LPCodeOptions {
-  /** SHA256 intermediate state of the immutable prefix followed by ScriptNum size. */
+  /** SHA256 intermediate state of the immutable prefix followed by its full Code size in minimal unsigned LE. */
   identity: Buffer;
   codeSize: number;
 }

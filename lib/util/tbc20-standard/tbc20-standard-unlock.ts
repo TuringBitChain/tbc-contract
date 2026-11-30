@@ -1,4 +1,5 @@
 import * as tbc from "tbc-lib-js";
+import { encodePartialHashSize } from "../common/partialHashSize";
 
 const partialSha256 = require("tbc-lib-js/lib/util/partial-sha256");
 
@@ -326,7 +327,7 @@ export function getTbc20StandardPartialScriptData(script: tbc.Script): TBC20Stan
     return {
       suffixData: Buffer.from(lockingScript),
       partialHash: Buffer.alloc(0),
-      size: encodeTbc20StandardUnsignedLe(lockingScript.length),
+      size: encodePartialHashSize(lockingScript.length),
     };
   }
   const partialHashHex = partialSha256.calculate_partial_hash(
@@ -339,7 +340,7 @@ export function getTbc20StandardPartialScriptData(script: tbc.Script): TBC20Stan
   return {
     suffixData: Buffer.from(lockingScript.subarray(partialOffset)),
     partialHash,
-    size: encodeTbc20StandardUnsignedLe(lockingScript.length),
+    size: encodePartialHashSize(lockingScript.length),
   };
 }
 

@@ -51,6 +51,7 @@ function instantiate(kind: TemplateKind, fields: Record<string, Buffer>): tbc.Sc
 export function buildOrderPrefix(kind: OrderKind, owner: string, tax: string, ftCodeSize: string): tbc.Script {
   if (!/^[0-9a-f]{4}$/i.test(ftCodeSize)) throw new Error("TBC LOP: expected a two-byte FT Code size");
   const size = Buffer.from(ftCodeSize, "hex");
+  if (size[1] === 0) throw new Error("TBC LOP: FT Code size must use two minimal unsigned little-endian bytes");
   return instantiate(kind, {
     pubKeyH: new tbc.Address(owner).hashBuffer,
     tax_address: tbc.Address.fromString(tax).hashBuffer,

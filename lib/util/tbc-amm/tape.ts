@@ -5,6 +5,8 @@ export const TBC_AMM_MAX_AMOUNT = (1n << 63n) - 1n;
 const PREFIX = Buffer.from('006a4c9b', 'hex');
 const SUFFIX = Buffer.from('08504f4f4c54415045', 'hex');
 const MARKER_OFFSET = 159;
+// Earlier SDKs allowed 128..255 in the fixed two-byte Code size fields.
+const LEGACY_MIN_CODE_SIZE = 128;
 
 /** Raw uint16LE fee rates in basis points; Swap policy validates their combined rate. */
 export interface PoolFeeRates {
@@ -42,10 +44,10 @@ export function assertPoolAmount(value: bigint, label: string): void {
     throw new Error(`TBC AMM: ${label} must be a bigint in [0, 2^63-1]`);
   }
 }
-function assertSize(size: number, label: string): void {
-  // Size is consumed by OP_PARTIAL_HASH as a positive two-byte ScriptNum.
-  if (!Number.isSafeInteger(size) || size < 128 || size > 0x7fff) {
-    throw new Error(`TBC AMM: ${label} must fit a positive two-byte ScriptNum (128-32767)`);
+function assertSize(size: number, label: string, minimum: number): void {
+  // Pool change-output branches also compare the same bytes to zero as a ScriptNum.
+  if (!Number.isSafeInteger(size) || size < minimum || size > 0x7fff) {
+    throw new Error(`TBC AMM: ${label} must be in [${minimum}, 32767] for the two-byte Code size field`);
   }
 }
 function assertFlags(
@@ -64,6 +66,11 @@ function amountFields(fields: PoolTapeAmounts): void {
 
 /** Canonical framing: OP_FALSE OP_RETURN OP_PUSHDATA1(155) + 155 bytes + 08POOLTAPE. */
 export function encodePoolTape(fields: PoolTapeFields): Buffer {
+  // A new Pool commits the exact two bytes that its FT/LP proof must push.
+  return serializePoolTape(fields, 256);
+}
+
+function serializePoolTape(fields: PoolTapeFields, minimumCodeSize: number): Buffer {
   if (!fields || typeof fields !== 'object') throw new Error('TBC AMM: Tape fields are required');
   for (const key of ['ftLpPartialHash', 'ftAPartialHash'] as const) {
     if (!Buffer.isBuffer(fields[key]) || fields[key].length !== 32)
@@ -71,8 +78,8 @@ export function encodePoolTape(fields: PoolTapeFields): Buffer {
   }
   if (!Buffer.isBuffer(fields.feeAddress) || fields.feeAddress.length !== 20)
     throw new Error('TBC AMM: feeAddress must be exactly 20 bytes of public-key hash');
-  assertSize(fields.ftLpCodeSize, 'LP Code size');
-  assertSize(fields.ftACodeSize, 'FT Code size');
+  assertSize(fields.ftLpCodeSize, 'LP Code size', minimumCodeSize);
+  assertSize(fields.ftACodeSize, 'FT Code size', minimumCodeSize);
   amountFields(fields);
   assertFlags(fields);
   if (typeof fields.ftAContractId !== 'string' || !/^[0-9a-fA-F]{64}$/.test(fields.ftAContractId))
@@ -147,7 +154,7 @@ export function decodePoolTape(tape: Buffer | tbc.Script): DecodedPoolTape {
     withLpHashLock: bytes[158] === 1,
   };
   // Validate every field while allowing only the unconstrained marker byte.
-  encodePoolTape(fields);
+  serializePoolTape(fields, LEGACY_MIN_CODE_SIZE);
   const variant = fields.withSwapHashLock
     ? fields.withLpLocktime
       ? 'controller-timelocked'
@@ -177,8 +184,8 @@ export function assertPoolTapeConfigurationUnchanged(
   previous: Buffer | tbc.Script,
   next: Buffer | tbc.Script
 ): void {
-  const oldBytes = encodePoolTape(decodePoolTape(previous));
-  const newBytes = encodePoolTape(decodePoolTape(next));
+  const oldBytes = serializePoolTape(decodePoolTape(previous), LEGACY_MIN_CODE_SIZE);
+  const newBytes = serializePoolTape(decodePoolTape(next), LEGACY_MIN_CODE_SIZE);
   if (
     !oldBytes.subarray(0, 72).equals(newBytes.subarray(0, 72)) ||
     !oldBytes.subarray(96).equals(newBytes.subarray(96))
