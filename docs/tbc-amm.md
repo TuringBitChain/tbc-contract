@@ -56,6 +56,8 @@ node dist/tbc-amm-examples.js
 
 输入数据可以来自应用缓存，也可以通过 `API.fetchTbcAmmInfo`、`API.fetchTbcAmmInput` 和 `API.fetchTbc20LpUtxoList` 查询；接口及返回类型见 [合约查询 API](./contract-api.md)。已知 txid 时使用 `API.fetchTXraw(txid, network)` 获取交易。
 
+只有 Pool 3.0 的池子 ID 时，用 `API.fetchTbcAmmPoolFT(poolId, network)` 取储备，返回 `{ parentTx, outputIndex }`。已有 `pool.parentTx` 时，可从包根导入 `locatePoolFT`，用 `locatePoolFT(pool.parentTx)` 在同一笔交易里定位储备 Code 的 vout，未确认的本地交易也适用。补上 `signer` 和 `ancestors` 后即可作为 `poolFT` 传给构建器。按池子地址查询的通用 FT UTXO 列表可能包含其他转入的 FT，不能用余额排序判断哪一笔是储备。
+
 ## 2. 金额、资产与输入约定
 
 | 项目 | 单位/约束 |

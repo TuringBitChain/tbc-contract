@@ -8,6 +8,7 @@ import type { TBC20StandardInfo, TBC20StablecoinInfo, TBC20StandardUtxo, TBC20St
 import type { TBC721StandardInfo } from "./tbc721-api";
 import type { TBCAMMInfo, TBCAMMUtxo, TBC20LPUtxo } from "./tbc-amm-api";
 import type { TBCAMMPoolInput } from "../util/tbc-amm/types";
+import type { TBCAMMInputReference } from "../util/tbc-amm/transaction";
 import * as tbc from "tbc-lib-js";
 import { getPrePreTxdata } from "../util/ft/ftunlock";
 import {
@@ -195,6 +196,10 @@ class API {
 
   static async fetchTbcAmmInput(contractTxid: string, network?: string): Promise<TBCAMMPoolInput> {
     return tbcAmmApi.fetchTbcAmmInput(API.contractQuery(network), contractTxid);
+  }
+
+  static async fetchTbcAmmPoolFT(contractTxid: string, network?: string): Promise<TBCAMMInputReference> {
+    return tbcAmmApi.fetchTbcAmmPoolFT(API.contractQuery(network), contractTxid);
   }
 
   static async getTbc20LpBalance(codeScript: string, network?: string): Promise<bigint> {

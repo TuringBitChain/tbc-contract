@@ -4,9 +4,11 @@ import { parsePoolCode } from '../util/tbc-amm/artifacts';
 import type { PoolAuthorization } from '../util/tbc-amm/authorization';
 import { assertPoolFeeRecipient, resolveSwapFeePolicy } from '../util/tbc-amm/fees';
 import { TBC_AMM_CODE_DUST } from '../util/tbc-amm/math';
+import { locatePoolFT } from '../util/tbc-amm/reserve';
 import { decodePoolTape } from '../util/tbc-amm/tape';
 import type { DecodedPoolTape } from '../util/tbc-amm/tape';
 import type { TBCAMMPoolInput } from '../util/tbc-amm/types';
+import type { TBCAMMInputReference } from '../util/tbc-amm/transaction';
 import {
   ContractQuery,
   apiHex,
@@ -149,6 +151,14 @@ export async function fetchTbcAmmUtxo(
     parentTx: info.parentTx,
     tapeScript: info.tapeScript,
   };
+}
+
+export async function fetchTbcAmmPoolFT(
+  query: ContractQuery,
+  contractTxid: string
+): Promise<TBCAMMInputReference> {
+  const { parentTx } = await fetchTbcAmmInfo(query, contractTxid);
+  return { parentTx, outputIndex: locatePoolFT(parentTx) };
 }
 
 /** Includes the transaction consumed by the current Pool's first input. */

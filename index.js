@@ -28,6 +28,7 @@ contract.TBCAMM = require("./lib/contract/tbc-amm.js").TBCAMM;
 contract.TBC20LP = require("./lib/contract/tbc20-lp.js").TBC20LP;
 contract.privateKeySigner = require("./lib/util/tbc-amm/transaction.js").privateKeySigner;
 contract.decodePoolTape = require("./lib/util/tbc-amm/tape.js").decodePoolTape;
+contract.locatePoolFT = require("./lib/util/tbc-amm/reserve.js").locatePoolFT;
 var tbcAmmFees = require("./lib/util/tbc-amm/fees.js");
 contract.resolveSwapFeePolicy = tbcAmmFees.resolveSwapFeePolicy;
 contract.calculateSwapFees = tbcAmmFees.calculateSwapFees;

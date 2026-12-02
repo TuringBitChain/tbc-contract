@@ -3,7 +3,7 @@
 `API` 为 TBC20 Standard、TBC20 Stablecoin、TBC721 Standard、TBC20 LP 和 TBC AMM 提供查询入口。`network` 接受 `"mainnet"`、`"testnet"` 或自定义基础 URL，默认主网。
 
 ```ts
-import { API, TBC20Standard, TBC20Stablecoin, TBC721Standard, TBCAMM } from 'tbc-contract';
+import { API, TBC20Standard, TBC20Stablecoin, TBC721Standard, TBCAMM, locatePoolFT } from 'tbc-contract';
 
 const network = 'testnet';
 ```
@@ -121,6 +121,7 @@ const mintSlots = await API.fetchTbc721StandardTxos({
 | `fetchTbcAmmInfo` | `contractTxid, network?` | `TBCAMMInfo` |
 | `fetchTbcAmmUtxo` | `contractTxid, network?` | `TBCAMMUtxo` |
 | `fetchTbcAmmInput` | `contractTxid, network?` | `TBCAMMPoolInput`，含 `parentTx`、`ancestorTx` |
+| `fetchTbcAmmPoolFT` | `contractTxid, network?` | `TBCAMMInputReference`，含当前池子交易 `parentTx` 和储备 Code 的 `outputIndex` |
 | `getTbc20LpBalance` | `codeScript, network?` | `bigint` |
 | `fetchTbc20LpUtxoList` | `codeScript, network?` | `TBC20LPUtxo[]` |
 | `fetchTbc20LpUtxo` | `codeScript, amountRaw, network?` | `TBC20LPUtxo` |
@@ -136,6 +137,10 @@ const ftGenesis = await API.fetchTXraw(poolInfo.tape.ftAContractId, network);
 const pool = TBCAMM.fromPool(poolInfo.parentTx, ftGenesis);
 const poolInput = await API.fetchTbcAmmInput(poolId, network);
 // poolInput 可直接作为 TBC AMM 操作参数中的 pool。
+const { parentTx } = poolInput;
+const outputIndex = locatePoolFT(parentTx);
+const ancestors = await API.fetchTbc20StandardAncestors(parentTx, outputIndex, network);
+// 连同签名器传入构建器：poolFT: { parentTx, outputIndex, ancestors, signer }。
 
 const lpCodeScript = 'HOLDER_LP_CODE_HEX';
 const lpUtxo = await API.fetchTbc20LpUtxo(lpCodeScript, 1_000_000n, network);

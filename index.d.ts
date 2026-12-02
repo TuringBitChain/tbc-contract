@@ -119,6 +119,9 @@ export interface TBCAMMInputReference {
   outputIndex: number;
 }
 
+/** Return the vout of the unique Pool-owned TBC20 Standard Code in this transaction. */
+export function locatePoolFT(poolTx: Transaction): number;
+
 export interface TBCAMMSigningRequest {
   inputIndex: number;
   role: TBCAMMSignerRole;
@@ -629,6 +632,7 @@ export class API {
   static fetchTbcAmmInfo(contractTxid: string, network?: string): Promise<TBCAMMInfo>;
   static fetchTbcAmmUtxo(contractTxid: string, network?: string): Promise<TBCAMMUtxo>;
   static fetchTbcAmmInput(contractTxid: string, network?: string): Promise<TBCAMMPoolInput>;
+  static fetchTbcAmmPoolFT(contractTxid: string, network?: string): Promise<TBCAMMInputReference>;
   static getTbc20LpBalance(codeScript: string, network?: string): Promise<bigint>;
   static fetchTbc20LpUtxoList(codeScript: string, network?: string): Promise<TBC20LPUtxo[]>;
   static fetchTbc20LpUtxo(codeScript: string, amountRaw: bigint, network?: string): Promise<TBC20LPUtxo>;
