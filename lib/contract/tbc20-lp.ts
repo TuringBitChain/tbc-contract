@@ -1,6 +1,6 @@
 import * as tbc from 'tbc-lib-js';
 import { getTbcAmmArtifact } from '../util/tbc-amm/artifacts';
-import { getTbc20StandardPartialScriptData, TBC20_STANDARD_MAX_SLOT_AMOUNT } from '../util/tbc20-standard/tbc20-standard-unlock';
+import { getTbc20StandardPartialScriptData, readTbc20AmountSlots, TBC20_STANDARD_MAX_SLOT_AMOUNT } from '../util/tbc20-standard/tbc20-standard-unlock';
 
 export type TBC20LPScriptLike = tbc.Script | Buffer | string;
 
@@ -250,9 +250,7 @@ export class TBC20LP {
     const paddingStart = profile.timelocked ? 56 : 51;
     if (bytes.subarray(paddingStart, bytes.length - 10).some((byte) => byte !== 0))
       fail('LP Tape padding must contain only OP_0 bytes');
-    const amounts = Array.from({ length: 6 }, (_, index) => bytes.readBigUInt64LE(3 + index * 8));
-    if (amounts.some((amount) => amount > TBC20_STANDARD_MAX_SLOT_AMOUNT))
-      fail('LP amount slot exceeds signed-63-bit contract range');
+    const amounts = readTbc20AmountSlots(bytes, PREFIX.length);
     return {
       amounts: Object.freeze(amounts),
       balance: amounts.reduce((sum, amount) => sum + amount, 0n),

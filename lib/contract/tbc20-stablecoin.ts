@@ -1,5 +1,6 @@
 import * as tbc from 'tbc-lib-js';
 import { TBC20StablecoinCodec } from '../util/tbc20-stablecoin/tbc20-stablecoin-codec';
+import { readTbc20AmountSlots } from '../util/tbc20-standard/tbc20-standard-unlock';
 import { buildTbc20StablecoinUnlockScript, buildTbc20StablecoinUnlockScriptWithSignature } from '../util/tbc20-stablecoin/tbc20-stablecoin-unlock';
 import type { TBC20StablecoinCodeDescriptor } from '../util/tbc20-stablecoin/tbc20-stablecoin-codec';
 import type { TBC20StandardTransactionResolver, TBC20StandardCurrentOutputGroup } from '../util/tbc20-standard/tbc20-standard-unlock';
@@ -509,7 +510,7 @@ class TBC20Stablecoin extends StableCoin {
   static buildFtTransferTape(tape: string, amountHex: string): tbc.Script {
     if (!/^[0-9a-fA-F]{96}$/.test(amountHex)) fail('amount data must contain six uint64 slots');
     const bytes = Buffer.from(amountHex, 'hex');
-    return TBC20StablecoinCodec.replaceTapeAmounts(tape, Array.from({ length: 6 }, (_, i) => bytes.readBigUInt64LE(i * 8)));
+    return TBC20StablecoinCodec.replaceTapeAmounts(tape, readTbc20AmountSlots(bytes, 0));
   }
   static buildUtxo(tx: tbc.Transaction, vout: number): tbc.Transaction.IUnspentOutput {
     const output = tx.outputs[vout]; if (!output) fail('TBC20Stablecoin output index is out of range');

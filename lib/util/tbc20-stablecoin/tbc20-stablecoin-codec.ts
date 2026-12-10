@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import * as tbc from 'tbc-lib-js';
-import { getTbc20StandardPartialScriptData, TBC20_STANDARD_MAX_SLOT_AMOUNT } from '../tbc20-standard/tbc20-standard-unlock';
+import { getTbc20StandardPartialScriptData, readTbc20AmountSlots, TBC20_STANDARD_MAX_SLOT_AMOUNT } from '../tbc20-standard/tbc20-standard-unlock';
 
 export type TBC20StablecoinScriptLike = tbc.Script | Buffer | string;
 export interface TBC20StablecoinCodeOptions {
@@ -201,8 +201,7 @@ export class TBC20StablecoinCodec {
       fail('invalid TBC20Stablecoin Tape prefix, four-byte lock push or terminal marker');
     const metadata = Buffer.from(bytes.subarray(51, bytes.length - 15));
     assertMetadata(metadata);
-    const amounts = Array.from({ length: 6 }, (_, i) => bytes.readBigUInt64LE(3 + i * 8));
-    assertAmounts(amounts);
+    const amounts = readTbc20AmountSlots(bytes, PREFIX.length);
     return { amounts: Object.freeze(amounts), balance: amounts.reduce((a, b) => a + b, 0n),
       tapeSize: bytes.length, lockTime: bytes.readUInt32LE(bytes.length - 14), metadata };
   }

@@ -1,5 +1,6 @@
 import * as tbc from 'tbc-lib-js';
 import { getPrePreTxdata } from '../ft/ftunlock';
+import { readTbc20StandardTapeAmounts, TBC20_STANDARD_TAPE_MARKER } from '../tbc20-standard/tbc20-standard-unlock';
 export { fillCharLengthInFT, isCoinCodeScript } from '../ft/ftscript';
 
 export function buildUTXO(tx: tbc.Transaction, vout: number, isFT?: boolean): tbc.Transaction.IUnspentOutput {
@@ -45,14 +46,15 @@ export function selectTXfromLocal(txs: tbc.Transaction[], txid: string): tbc.Tra
 }
 
 export function getFtBalanceFromTape(tape: string): bigint {
-        let tapeBuffer = Buffer.from(tape, 'hex');
-        tapeBuffer = Buffer.from(tapeBuffer.subarray(3, 3 + 48));
-        let balance: bigint = BigInt(0);
-        for (let i = 0; i < 6; i++) {
-            const amount = tapeBuffer.readBigUInt64LE(i * 8);
-            balance += amount;
-        }
-        return balance;
+    const bytes = Buffer.from(tape, 'hex');
+    if (bytes.subarray(-TBC20_STANDARD_TAPE_MARKER.length).equals(TBC20_STANDARD_TAPE_MARKER)) {
+        return readTbc20StandardTapeAmounts(bytes).reduce((sum, amount) => sum + amount, 0n);
+    }
+    let balance = 0n;
+    for (let i = 0; i < 6; i++) {
+        balance += bytes.readBigUInt64LE(3 + i * 8);
+    }
+    return balance;
 }
 
 export async function fetchInBatches<T, R>(

@@ -10,6 +10,7 @@ import {
 import {
   buildUTXO,
   buildFtPrePreTxData,
+  getFtBalanceFromTape,
   parseDecimalToBigInt
 } from "../util/common/util";
 
@@ -1041,8 +1042,7 @@ class FT {
      *
      * The function processes a hexadecimal string representing a tape,
      * extracts a specific portion of the tape, and calculates the total
-     * balance by summing up six 64-bit unsigned integers from the extracted
-     * portion.
+     * balance from its six slots using the encoding for the Tape format.
      *
      * @param tape - A hexadecimal string representing the tape data.
      *               The string is expected to contain sufficient data
@@ -1054,14 +1054,7 @@ class FT {
      *                      64-bit integers.
      */
     static getBalanceFromTape(tape: string): bigint {
-        let tapeBuffer = Buffer.from(tape, 'hex');
-        tapeBuffer = Buffer.from(tapeBuffer.subarray(3, 3 + 48));
-        let balance: bigint = BigInt(0);
-        for (let i = 0; i < 6; i++) {
-            const amount = tapeBuffer.readBigUInt64LE(i * 8);
-            balance += amount;
-        }
-        return balance;
+        return getFtBalanceFromTape(tape);
     }
 
 }

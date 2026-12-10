@@ -4,7 +4,7 @@ import { TBC20StablecoinCodec } from '../tbc20-stablecoin/tbc20-stablecoin-codec
 import { buildTbc20StablecoinUnlockScriptWithSignature } from '../tbc20-stablecoin/tbc20-stablecoin-unlock';
 import {
   TBC20StandardTransactionResolver, TBC20StandardCurrentOutputGroup,
-  buildTbc20StandardUnlockScriptWithSignature, readTbc20StandardTapeAmounts,
+  buildTbc20StandardUnlockScriptWithSignature, readTbc20AmountSlots, readTbc20StandardTapeAmounts,
   replaceTbc20StandardTapeAmounts,
 } from '../tbc20-standard/tbc20-standard-unlock';
 import { getFTPartialOffset as legacyOffset, getFTVersion as legacyVersion,
@@ -118,7 +118,7 @@ export class ContractToken extends LegacyFT {
       return LegacyFT.buildFTtransferTape(tape, amounts);
     if (!/^[0-9a-fA-F]{96}$/.test(amounts)) throw new Error('Token contract: amounts must contain six uint64 slots');
     const data = Buffer.from(amounts, 'hex');
-    return replaceTbc20StandardTapeAmounts(tape, Array.from({ length: 6 }, (_, i) => data.readBigUInt64LE(i * 8)));
+    return replaceTbc20StandardTapeAmounts(tape, readTbc20AmountSlots(data, 0));
   }
 
   static getFTunlock(sig: string, pub: string, tx: tbc.Transaction, parent: tbc.Transaction,

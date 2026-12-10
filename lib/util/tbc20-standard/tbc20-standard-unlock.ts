@@ -16,10 +16,9 @@ export const TBC20_STANDARD_TAPE_MARKER = Buffer.from("TBC20TAPE", "ascii");
 export const TBC20_STANDARD_MIN_TAPE_BYTES = TBC20_STANDARD_TAPE_PREFIX.length + TBC20_STANDARD_AMOUNT_BYTES + TBC20_STANDARD_TAPE_MARKER.length;
 export const TBC20_STANDARD_MAX_TAPE_BYTES = 127;
 
-// OP_BIN2NUM interprets the eight-byte amount as signed magnitude. Values with
-// bit 63 set would be negative inside the contract even though the tape field
-// is declared uint64, so the SDK deliberately exposes the actual safe range.
-export const TBC20_STANDARD_MAX_SLOT_AMOUNT = (1n << 63n) - 1n;
+// OP_BIN2NUM uses signed magnitude. The sign bit alone encodes zero.
+const TBC20_NEGATIVE_ZERO = 1n << 63n;
+export const TBC20_STANDARD_MAX_SLOT_AMOUNT = TBC20_NEGATIVE_ZERO - 1n;
 
 export type TBC20StandardTransactionResolver =
   | ReadonlyMap<string, tbc.Transaction>
@@ -440,6 +439,18 @@ export function getTbc20StandardCurrentInputsData(tx: tbc.Transaction): Buffer {
   return txInputRecords(tx);
 }
 
+/** Decode the six on-wire slots without changing the bytes used in transaction proofs. */
+export function readTbc20AmountSlots(bytes: Buffer, offset: number): bigint[] {
+  return Array.from({ length: TBC20_STANDARD_AMOUNT_SLOTS }, (_, index) => {
+    const raw = bytes.readBigUInt64LE(offset + index * 8);
+    if (raw === TBC20_NEGATIVE_ZERO) return 0n;
+    if (raw > TBC20_STANDARD_MAX_SLOT_AMOUNT) {
+      throw new RangeError(`TBC20 Tape amount slot ${index} is negative (outside the contract-safe signed-63-bit range)`);
+    }
+    return raw;
+  });
+}
+
 export function readTbc20StandardTapeAmounts(script: tbc.Script | string | Buffer): bigint[] {
   let tape: Buffer;
   if (script instanceof tbc.Script) {
@@ -456,15 +467,7 @@ export function readTbc20StandardTapeAmounts(script: tbc.Script | string | Buffe
   if (!tape.subarray(tape.length - TBC20_STANDARD_TAPE_MARKER.length).equals(TBC20_STANDARD_TAPE_MARKER)) {
     fail("tape script must end with ASCII TBC20TAPE");
   }
-  const amounts: bigint[] = [];
-  for (let index = 0; index < TBC20_STANDARD_AMOUNT_SLOTS; index += 1) {
-    const amount = tape.readBigUInt64LE(TBC20_STANDARD_TAPE_PREFIX.length + index * 8);
-    if (amount > TBC20_STANDARD_MAX_SLOT_AMOUNT) {
-      fail(`tape amount slot ${index} exceeds the contract-safe signed-63-bit range`);
-    }
-    amounts.push(amount);
-  }
-  return amounts;
+  return readTbc20AmountSlots(tape, TBC20_STANDARD_TAPE_PREFIX.length);
 }
 
 export function replaceTbc20StandardTapeAmounts(

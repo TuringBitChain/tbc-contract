@@ -48,6 +48,7 @@ console.log(token.declaredSupplyRaw); // 1000000000n
 - `supply` 和 `transfer` 金额必须是字符串，不能传 `number`、科学计数法或带空格的值。
 - `decimal` 必须是 `0-18` 的整数，默认值为 `0`。
 - 每个 Tape 金额槽、metadata 声明供应量和位置式人类可读金额的 raw 上限为 `2^63-1`。一个 Token 输出的余额是最多6个槽的和，因此聚合余额可以大于该值。
+- 读取 TBC20 Standard、Stablecoin 和 LP 的 Tape 时，SDK 将 ScriptNum 负零（小端 `00 00 00 00 00 00 00 80`）解码为 `0n`。新建 Tape 时，零写作 8 个 `00`。交易证明使用原始 Tape 字节。
 - `name` 与 `symbol` 都必须是非空、NFC 规范化的有效 Unicode 字符串，使用 UTF-8 编码，支持中文，允许空格。
 - `name` 与 `symbol` 编码后的总字节数不能超过53字节（常用汉字通常占3字节）。
 
