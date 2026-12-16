@@ -54,6 +54,7 @@ npm i tbc-contract
 6. Contract API: [docs/contract-api.md](docs/contract-api.md)
 7. TBC HTLC: [docs/tbc-htlc.md](docs/tbc-htlc.md)
 8. TBC LOP: [docs/tbc-lop.md](docs/tbc-lop.md)
+9. [FT/FT AMM and LP](docs/tbc-amm-ff.md)
 
 ### Security Notes
 

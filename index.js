@@ -25,6 +25,8 @@ contract.poolNFT = require("./lib/contract/poolNFT.js");
 contract.poolNFT2 = require("./lib/contract/poolNFT2.0.js");
 // TBC AMM public API: lifecycle, signing, inspection and swap fees.
 contract.TBCAMM = require("./lib/contract/tbc-amm.js").TBCAMM;
+contract.TBCAMMFF = require("./lib/contract/tbc-amm-ff.js").TBCAMMFF;
+contract.decodePoolFFTape = require("./lib/util/tbc-amm-ff/codec.js").decodePoolFFTape;
 contract.TBC20LP = require("./lib/contract/tbc20-lp.js").TBC20LP;
 contract.privateKeySigner = require("./lib/util/tbc-amm/transaction.js").privateKeySigner;
 contract.decodePoolTape = require("./lib/util/tbc-amm/tape.js").decodePoolTape;

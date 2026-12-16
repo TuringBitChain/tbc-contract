@@ -12,7 +12,7 @@ export function normalizeControllerPubKeyHashes(hashes: readonly string[]): read
   if (!Array.isArray(hashes) || hashes.length < 1 || hashes.length > TBC_AMM_MAX_CONTROLLERS) {
     throw new Error('TBC AMM: controllerPubKeyHashes must contain 1-5 public-key hashes');
   }
-  const normalized = hashes.map((hash) => {
+  const normalized = Array.from(hashes, (hash) => {
     if (typeof hash !== 'string' || !/^[0-9a-fA-F]{40}$/.test(hash)) {
       throw new Error('TBC AMM: each controller public-key hash must be exactly 20 bytes of hex');
     }

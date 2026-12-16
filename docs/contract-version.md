@@ -43,6 +43,7 @@ import type {
 | Pool 1.0 | `pool` | `1` | 无 | `poolNFT` |
 | Pool 2.0 | `pool` | `2` | 无 | `poolNFT2` |
 | TBC AMM | `pool` | `3` | 无 | `TBCAMM` |
+| [FT/FT AMM](tbc-amm-ff.md) | `pool` | `ft-ft` | 无 | `TBCAMMFF` |
 | 旧普通 FT | `ft` | `legacy` | `1 / 2 / 3 / 4` | `FT` |
 | TBC20 Standard | `ft` | `tbc20-standard` | 无 | `TBC20Standard` |
 | 旧稳定币 | `stablecoin` | `legacy` | 已登记模板的内部版本号 | `stableCoin` |
@@ -69,6 +70,7 @@ function resolveContractSdk(codeScript) {
     poolNFT: sdk.poolNFT,
     poolNFT2: sdk.poolNFT2,
     TBCAMM: sdk.TBCAMM,
+    TBCAMMFF: sdk.TBCAMMFF,
     FT: sdk.FT,
     TBC20Standard: sdk.TBC20Standard,
     stableCoin: sdk.stableCoin,
@@ -91,17 +93,21 @@ console.log(SDK === sdk.TBC721Standard); // true
 
 ## 3. Pool 2.0 / TBC AMM
 
-Pool 应传状态锚点的 **Pool Code**，不能传池控 FT 或 LP Code。下面的函数接收真实池交易、可信底层 FT 创世交易和已知池 ID，展示两个版本各自的初始化方式。`fromPool` 从 Tape 恢复收费地址，并验证其完整 P2PKH 脚本的 SHA256 与 Code 中记录的值一致；可选第三参数可用于核对预期收费地址。
+Pool 应传状态锚点的 **Pool Code**，不能传池控 FT 或 LP Code。下面的函数接收真实池交易、可信底层 FT 创世交易和已知池 ID，展示不同版本的初始化方式。`TBCAMMFF.fromPool` 从 Tape 恢复收费地址，核对其公钥哈希与 Code 的 `FeeController` 一致。`TBCAMM.fromPool` 从 Tape 恢复收费地址，并验证其完整 P2PKH 脚本的 SHA256 与 Code 中记录的值一致。两个方法都可以在所有创世交易参数之后传入预期收费地址。
 
 ```js
-const { poolNFT, poolNFT2, TBCAMM, detectPoolVersion } = require('tbc-contract');
+const { poolNFT, poolNFT2, TBCAMM, TBCAMMFF, detectPoolVersion } = require('tbc-contract');
 
-async function openPool(poolTx, ftGenesisTx, poolId, network = 'testnet') {
+async function openPool(poolTx, ftGenesisTx, poolId, network = 'testnet', ftBGenesisTx) {
   const code = poolTx.outputs[0]?.script;
   if (!code) throw new Error('交易缺少 Pool Code 输出');
   const info = detectPoolVersion(code);
   if (!info) throw new Error('不是受支持的 Pool Code');
 
+  if (info.sdk === 'TBCAMMFF') {
+    if (!ftBGenesisTx) throw new Error('FT/FT 池需要按 A、B 顺序提供两份创世交易');
+    return { info, pool: TBCAMMFF.fromPool(poolTx, ftGenesisTx, ftBGenesisTx) };
+  }
   if (info.sdk === 'TBCAMM') {
     // fromPool 还会检查 Code/Tape 配置与底层 FT 身份。
     const pool = TBCAMM.fromPool(poolTx, ftGenesisTx);

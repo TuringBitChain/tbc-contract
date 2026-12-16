@@ -59,6 +59,61 @@ function assertFlags(
   if (fields.withSwapHashLock !== fields.withLpHashLock)
     throw new Error('TBC AMM: unsupported Pool authorization flag combination');
 }
+
+type PoolSettings = PoolFeeRates &
+  Pick<PoolTapeFields, 'feeAddress' | 'withSwapHashLock' | 'withLpLocktime' | 'withLpHashLock'>;
+
+export function writePoolContractId(bytes: Buffer, offset: number, id: string, label: string): void {
+  if (typeof id !== 'string' || !/^[0-9a-fA-F]{64}$/.test(id))
+    throw new Error(`TBC AMM: ${label} must be 32-byte display-order hex`);
+  Buffer.from(id, 'hex').copy(bytes, offset);
+}
+
+/** Both AMM tapes end their data push with the same 31 bytes of fees, recipient and flags. */
+export function writePoolSettings(bytes: Buffer, offset: number, fields: PoolSettings): void {
+  if (!Buffer.isBuffer(fields.feeAddress) || fields.feeAddress.length !== 20)
+    throw new Error('TBC AMM: feeAddress must be exactly 20 bytes of public-key hash');
+  assertFlags(fields);
+  // Tape is a lossless codec. A combined fee-rate limit belongs to Swap policy.
+  for (const key of ['lpFeeRate', 'taxFeeRate', 'serviceProviderFeeRate', 'protocolFeeRate'] as const) {
+    if (!Number.isSafeInteger(fields[key]) || fields[key] < 0 || fields[key] > 0xffff)
+      throw new Error(`TBC AMM: ${key} must be uint16`);
+  }
+  bytes.writeUInt16LE(fields.lpFeeRate, offset);
+  bytes.writeUInt16LE(fields.taxFeeRate, offset + 2);
+  bytes.writeUInt16LE(fields.serviceProviderFeeRate, offset + 4);
+  bytes.writeUInt16LE(fields.protocolFeeRate, offset + 6);
+  fields.feeAddress.copy(bytes, offset + 8);
+  bytes[offset + 28] = Number(fields.withSwapHashLock);
+  bytes[offset + 29] = Number(fields.withLpLocktime);
+  bytes[offset + 30] = Number(fields.withLpHashLock);
+}
+
+export function readPoolSettings(bytes: Buffer, offset: number): PoolSettings {
+  if (bytes.subarray(offset + 28, offset + 31).some((flag) => flag > 1))
+    throw new Error('TBC AMM: Tape boolean flags must be 00 or 01');
+  return {
+    lpFeeRate: bytes.readUInt16LE(offset),
+    taxFeeRate: bytes.readUInt16LE(offset + 2),
+    serviceProviderFeeRate: bytes.readUInt16LE(offset + 4),
+    protocolFeeRate: bytes.readUInt16LE(offset + 6),
+    feeAddress: Buffer.from(bytes.subarray(offset + 8, offset + 28)),
+    withSwapHashLock: bytes[offset + 28] === 1,
+    withLpLocktime: bytes[offset + 29] === 1,
+    withLpHashLock: bytes[offset + 30] === 1,
+  };
+}
+
+export function poolVariant(fields: PoolSettings): DecodedPoolTape['variant'] {
+  return fields.withSwapHashLock
+    ? fields.withLpLocktime
+      ? 'controller-timelocked'
+      : 'controller'
+    : fields.withLpLocktime
+      ? 'public-timelocked'
+      : 'public';
+}
+
 function amountFields(fields: PoolTapeAmounts): void {
   for (const key of ['ftLpAmount', 'ftAAmount', 'tbcAmount'] as const)
     assertPoolAmount(fields[key], key);
@@ -76,19 +131,9 @@ function serializePoolTape(fields: PoolTapeFields, minimumCodeSize: number): Buf
     if (!Buffer.isBuffer(fields[key]) || fields[key].length !== 32)
       throw new Error(`TBC AMM: ${key} must be exactly 32 bytes`);
   }
-  if (!Buffer.isBuffer(fields.feeAddress) || fields.feeAddress.length !== 20)
-    throw new Error('TBC AMM: feeAddress must be exactly 20 bytes of public-key hash');
   assertSize(fields.ftLpCodeSize, 'LP Code size', minimumCodeSize);
   assertSize(fields.ftACodeSize, 'FT Code size', minimumCodeSize);
   amountFields(fields);
-  assertFlags(fields);
-  if (typeof fields.ftAContractId !== 'string' || !/^[0-9a-fA-F]{64}$/.test(fields.ftAContractId))
-    throw new Error('TBC AMM: ftAContractId must be 32-byte display-order hex');
-  // Tape is a lossless codec. A combined fee-rate limit belongs to Swap policy.
-  for (const key of ['lpFeeRate', 'taxFeeRate', 'serviceProviderFeeRate', 'protocolFeeRate'] as const) {
-    if (!Number.isSafeInteger(fields[key]) || fields[key] < 0 || fields[key] > 0xffff)
-      throw new Error(`TBC AMM: ${key} must be uint16`);
-  }
   const bytes = Buffer.alloc(TBC_AMM_TAPE_BYTES);
   PREFIX.copy(bytes);
   fields.ftLpPartialHash.copy(bytes, 4);
@@ -98,15 +143,8 @@ function serializePoolTape(fields: PoolTapeFields, minimumCodeSize: number): Buf
   bytes.writeBigUInt64LE(fields.ftLpAmount, 72);
   bytes.writeBigUInt64LE(fields.ftAAmount, 80);
   bytes.writeBigUInt64LE(fields.tbcAmount, 88);
-  Buffer.from(fields.ftAContractId, 'hex').copy(bytes, 96);
-  bytes.writeUInt16LE(fields.lpFeeRate, 128);
-  bytes.writeUInt16LE(fields.taxFeeRate, 130);
-  bytes.writeUInt16LE(fields.serviceProviderFeeRate, 132);
-  bytes.writeUInt16LE(fields.protocolFeeRate, 134);
-  fields.feeAddress.copy(bytes, 136);
-  bytes[156] = Number(fields.withSwapHashLock);
-  bytes[157] = Number(fields.withLpLocktime);
-  bytes[158] = Number(fields.withLpHashLock);
+  writePoolContractId(bytes, 96, fields.ftAContractId, 'ftAContractId');
+  writePoolSettings(bytes, 128, fields);
   SUFFIX.copy(bytes, MARKER_OFFSET);
   return bytes;
 }
@@ -133,8 +171,6 @@ export function decodePoolTape(tape: Buffer | tbc.Script): DecodedPoolTape {
       'TBC AMM: Tape must be exactly 168 bytes with the canonical 006a4c9b header and POOLTAPE marker'
     );
   }
-  if ([bytes[156], bytes[157], bytes[158]].some((flag) => flag > 1))
-    throw new Error('TBC AMM: Tape boolean flags must be 00 or 01');
   const fields: PoolTapeFields = {
     ftLpPartialHash: Buffer.from(bytes.subarray(4, 36)),
     ftLpCodeSize: bytes.readUInt16LE(36),
@@ -144,25 +180,16 @@ export function decodePoolTape(tape: Buffer | tbc.Script): DecodedPoolTape {
     ftAAmount: bytes.readBigUInt64LE(80),
     tbcAmount: bytes.readBigUInt64LE(88),
     ftAContractId: bytes.subarray(96, 128).toString('hex'),
-    lpFeeRate: bytes.readUInt16LE(128),
-    taxFeeRate: bytes.readUInt16LE(130),
-    serviceProviderFeeRate: bytes.readUInt16LE(132),
-    protocolFeeRate: bytes.readUInt16LE(134),
-    feeAddress: Buffer.from(bytes.subarray(136, 156)),
-    withSwapHashLock: bytes[156] === 1,
-    withLpLocktime: bytes[157] === 1,
-    withLpHashLock: bytes[158] === 1,
+    ...readPoolSettings(bytes, 128),
   };
   // Validate every field while allowing only the unconstrained marker byte.
   serializePoolTape(fields, LEGACY_MIN_CODE_SIZE);
-  const variant = fields.withSwapHashLock
-    ? fields.withLpLocktime
-      ? 'controller-timelocked'
-      : 'controller'
-    : fields.withLpLocktime
-      ? 'public-timelocked'
-      : 'public';
-  return { ...fields, suffixData: Buffer.from(bytes.subarray(96, MARKER_OFFSET)), flag: 'POOLTAPE', variant };
+  return {
+    ...fields,
+    suffixData: Buffer.from(bytes.subarray(96, MARKER_OFFSET)),
+    flag: 'POOLTAPE',
+    variant: poolVariant(fields),
+  };
 }
 
 /** Preserves token identities and all 63 configuration bytes; emits a canonical marker. */

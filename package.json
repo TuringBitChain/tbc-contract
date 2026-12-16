@@ -1,12 +1,13 @@
 {
   "name": "tbc-contract",
-  "version": "1.7.5",
+  "version": "1.7.6",
   "main": "index.js",
   "types": "index.d.ts",
   "scripts": {
     "build": "tsc",
     "test:tbc-lop": "npm run build && node --test test/tbc-lop.tbc20-standard.test.cjs",
     "test:versions": "npm run build && node --test test/common/*.test.cjs",
+    "test:tbc-amm-ff": "npm run build && tsc --strict --skipLibCheck --module Node16 --target ES2022 --noEmit test/tbc-amm-ff/*.test.ts && node --test test/tbc-amm-ff/*.test.cjs",
     "test:tbc-amm": "npm run build && node --test test/tbc-amm/tbc-amm-*.test.cjs",
     "test:tbc-htlc": "npm run build && node --test test/tbc-htlc*.test.cjs",
     "test:tbc20-standard": "npm run build && node --test test/tbc20-standard.local.test.js test/tbc20-standard.validator.local.test.js",

@@ -6,6 +6,7 @@ const PoolNFT = require('../../contract/poolNFT');
 const PoolNFT2 = require('../../contract/poolNFT2.0');
 import { decodePublishedFTCode } from '../../validator/ft-artifacts';
 import { TBC20StablecoinCodec } from '../tbc20-stablecoin/tbc20-stablecoin-codec';
+import { parseFFCode } from '../tbc-amm-ff/codec';
 import { parsePoolCode } from '../tbc-amm/artifacts';
 import { parseTbc721StandardCode } from '../tbc721-standard/tbc721-standard-unlock';
 import { getOpCode } from './util';
@@ -18,6 +19,7 @@ export type PoolVersionInfo = CodeSize & (
   | { readonly family: 'pool'; readonly version: 1; readonly sdk: 'poolNFT' }
   | { readonly family: 'pool'; readonly version: 2; readonly sdk: 'poolNFT2' }
   | { readonly family: 'pool'; readonly version: 3; readonly sdk: 'TBCAMM' }
+  | { readonly family: 'pool'; readonly version: 'ft-ft'; readonly sdk: 'TBCAMMFF' }
 );
 export type FTVersionInfo = CodeSize & (
   | { readonly family: 'ft'; readonly version: 'legacy'; readonly sdk: 'FT'; readonly legacyVersion: 1 | 2 | 3 | 4 }
@@ -165,6 +167,12 @@ function poolVersion(script: tbc.Script): PoolVersionInfo | null {
     parsePoolCode(script);
     return Object.freeze({ family: 'pool', version: 3, sdk: 'TBCAMM', codeBytes });
   } catch { /* Not a supported TBCAMM template. Try the legacy builders. */ }
+  if (script.chunks.at(-1)?.buf?.equals(Buffer.from('POOLFFCODE2'))) {
+    try {
+      parseFFCode(script);
+      return Object.freeze({ family: 'pool', version: 'ft-ft', sdk: 'TBCAMMFF', codeBytes });
+    } catch { return null; }
+  }
   if (script.chunks[0]?.opcodenum !== tbc.Opcode.OP_1 && script.chunks[0]?.opcodenum !== tbc.Opcode.OP_4) return null;
   for (const entry of poolPatterns()) {
     if (matches(script, entry.template)) return entry.version === 1

@@ -151,7 +151,7 @@ const TAG_TEMPLATE_END = TAG_PLACEHOLDER + CODE_FLAG.toString('hex');
 const CONTROLLER_RETURN = Buffer.from('ad516a11ffffffffffffffffffffffffffffffffff', 'hex');
 const CONTROLLER_CODE_END = CONTROLLER_RETURN.toString('hex') + TAG_TEMPLATE_END;
 const CONTROLLER_TAIL = '76a9<self.Controller20>88' + CONTROLLER_CODE_END;
-const TOKENS = /(<self\.(?:OriginalUTXO36|TbcFeeScriptHash32|FtTapeSize1)>)/;
+const TOKENS = /(<self\.(?:OriginalUTXO36|TbcFeeScriptHash32|FeeController20|FtTapeSize1)>)/;
 
 function assertBytes(bytes: Buffer, length: number, label: string): void {
   if (!Buffer.isBuffer(bytes) || bytes.length !== length)
@@ -202,7 +202,7 @@ export function instantiatePoolCode(options: PoolCodeParameters): tbc.Script {
   return tbc.Script.fromHex(hex);
 }
 
-function parseBody(
+export function parsePoolCodeBody(
   bytes: Buffer,
   template: string
 ): { offset: number; values: Map<string, Buffer> } {
@@ -210,8 +210,7 @@ function parseBody(
   const values = new Map<string, Buffer>();
   for (const segment of template.split(TOKENS)) {
     if (TOKENS.test(segment)) {
-      const length =
-        segment === '<self.OriginalUTXO36>' ? 36 : segment === '<self.TbcFeeScriptHash32>' ? 32 : 1;
+      const length = Number(segment.match(/(\d+)>$/)![1]);
       if (bytes[offset] !== length || offset + 1 + length > bytes.length)
         throw new Error('TBC AMM: noncanonical constructor push');
       const value = Buffer.from(bytes.subarray(offset + 1, offset + 1 + length));
@@ -230,14 +229,7 @@ function parseBody(
   return { offset, values };
 }
 
-/** Rejects any changed body, extra branch, noncanonical push, or forged marker. */
-export function parsePoolCode(script: Buffer | tbc.Script): ParsedPoolCode {
-  const bytes = Buffer.isBuffer(script)
-    ? Buffer.from(script)
-    : script instanceof tbc.Script
-      ? script.toBuffer()
-      : undefined;
-  if (!bytes) throw new Error('TBC AMM: Pool Code must be a Buffer or Script');
+export function parsePoolCodeTail(bytes: Buffer, codeFlag: Buffer) {
   let serviceProviderTag: Buffer;
   let bodyBytes: Buffer;
   try {
@@ -255,7 +247,7 @@ export function parsePoolCode(script: Buffer | tbc.Script): ParsedPoolCode {
     }
     const canonicalTail = Buffer.concat([
       new tbc.Script().add(serviceProviderTag).toBuffer(),
-      CODE_FLAG,
+      codeFlag,
     ]);
     const actualTail = tbc.Script.fromChunks(chunks.slice(-2)).toBuffer();
     if (!actualTail.equals(canonicalTail) || !bytes.subarray(-actualTail.length).equals(actualTail))
@@ -264,6 +256,18 @@ export function parsePoolCode(script: Buffer | tbc.Script): ParsedPoolCode {
   } catch (_error) {
     throw new Error('TBC AMM: script does not match a supported canonical Pool Code template');
   }
+  return { serviceProviderTag, bodyBytes };
+}
+
+/** Rejects any changed body, extra branch, noncanonical push, or forged marker. */
+export function parsePoolCode(script: Buffer | tbc.Script): ParsedPoolCode {
+  const bytes = Buffer.isBuffer(script)
+    ? Buffer.from(script)
+    : script instanceof tbc.Script
+      ? script.toBuffer()
+      : undefined;
+  if (!bytes) throw new Error('TBC AMM: Pool Code must be a Buffer or Script');
+  const { serviceProviderTag, bodyBytes } = parsePoolCodeTail(bytes, CODE_FLAG);
   for (const name of ['pool', 'pool_hash_lock'] as const) {
     const artifact = getTbcAmmArtifact(name);
     try {
@@ -271,7 +275,7 @@ export function parsePoolCode(script: Buffer | tbc.Script): ParsedPoolCode {
         name === 'pool'
           ? artifact.lock.hex.slice(0, -TAG_TEMPLATE_END.length)
           : artifact.lock.hex.slice(0, -CONTROLLER_TAIL.length) + '76a9';
-      const body = parseBody(bodyBytes, template);
+      const body = parsePoolCodeBody(bodyBytes, template);
       let authorization: PoolAuthorization;
       if (name === 'pool') {
         if (!artifact.lock.hex.endsWith(TAG_TEMPLATE_END) || body.offset !== bodyBytes.length) continue;

@@ -233,17 +233,23 @@ export function getPoolUnlockLeafCount(option: PoolOperation, hashLocked = false
   return ACTIVE_LEAF_COUNTS[option] + (hashLocked ? 2 : 0);
 }
 
-function outputLeaves(tx: tbc.Transaction, vout: number | undefined): Buffer[] {
+export function outputLeaves(tx: tbc.Transaction, vout: number | undefined): Buffer[] {
   if (vout === undefined) return [EMPTY, EMPTY, EMPTY, EMPTY];
   const output = outputAt(tx, vout, `output ${vout}`);
   const partial = getTbc20StandardPartialScriptData(output.script);
   return [value(output), partial.suffixData, partial.partialHash, partial.size];
 }
 
-function pairLeaves(tx: tbc.Transaction, codeVout: number | undefined): Buffer[] {
+export function pairLeaves(tx: tbc.Transaction, codeVout: number | undefined): Buffer[] {
   if (codeVout === undefined) return [EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY];
   const tape = outputAt(tx, codeVout + 1, `Tape after output ${codeVout}`);
   return [...outputLeaves(tx, codeVout), value(tape), tape.script.toBuffer()];
+}
+
+export function poolOutputLeaves(tx: tbc.Transaction): Buffer[] {
+  const pool = outputAt(tx, 0, 'Pool Code');
+  const tape = outputAt(tx, 1, 'Pool Tape');
+  return [value(pool), sha(pool.script.toBuffer()), value(tape), tape.script.toBuffer()];
 }
 
 function contextLeaves(
@@ -251,9 +257,7 @@ function contextLeaves(
   option: PoolOperation,
   layout: PoolOutputLayout
 ): Buffer[] {
-  const pool = outputAt(tx, 0, 'Pool Code');
-  const tape = outputAt(tx, 1, 'Pool Tape');
-  const leaves = [value(pool), sha(pool.script.toBuffer()), value(tape), tape.script.toBuffer()];
+  const leaves = poolOutputLeaves(tx);
   if (option === 1) {
     leaves.push(
       ...pairLeaves(tx, layout.poolFtCodeVout),
@@ -367,12 +371,34 @@ function pushLeaf(script: tbc.Script, leaf: Buffer): void {
  */
 export function buildPoolUnlockScript(options: PoolUnlockOptions): tbc.Script {
   if (!options || typeof options !== 'object') fail('options are required');
+  const { tx, option } = options;
+  return serializePoolWitness(options, option === 3 ? 2 : 3, getPoolUnlockLeafCount(option), () =>
+    contextLeaves(tx, option, getPoolOutputLayout(tx, option))
+  );
+}
+
+/** The two Pool ABIs share outpoint checks, v10 proofs and minimal data pushes. */
+export function serializePoolWitness(
+  options: PoolUnlockOptions,
+  auxiliaryCount: number,
+  publicLeafCount: number,
+  context: () => Buffer[],
+  parentTapes: readonly number[] = []
+): tbc.Script {
+  if (!options || typeof options !== 'object') fail('options are required');
   const { tx, preTx, prePreTx, inputTxs, option, signature, publicKey } = options;
+  if ((signature !== undefined) !== (publicKey !== undefined))
+    fail('signature and publicKey must be supplied together for a hash-locked Pool');
+  const leaves: Buffer[] = [];
+  if (signature !== undefined && publicKey !== undefined) {
+    validateAuthorization(signature, publicKey);
+    leaves.push(Buffer.from(signature), Buffer.from(publicKey));
+  }
+  const expectedLeaves = publicLeafCount + leaves.length;
   assertOption(option);
   assertTransaction(tx, 'tx');
   assertTransaction(preTx, 'preTx');
   assertTransaction(prePreTx, 'prePreTx');
-  const auxiliaryCount = option === 3 ? 2 : 3;
   if (tx.inputs.length !== auxiliaryCount + 1) {
     fail(`option ${option} requires exactly ${auxiliaryCount + 1} current inputs`);
   }
@@ -389,20 +415,10 @@ export function buildPoolUnlockScript(options: PoolUnlockOptions): tbc.Script {
     fail('tx.vin[0] must spend Pool Code at preTx.vout[0]');
   }
   const ancestorVout = assertParentLink(preTx, 0, prePreTx, 'preTx.vin[0]', false);
-  const layout = getPoolOutputLayout(tx, option);
   if (!outputAt(tx, 0, 'Pool Code').script.equals(outputAt(preTx, 0, 'Pool parent Code').script)) {
     fail('Pool Code must be unchanged at current vout 0');
   }
-  const hasSignature = signature !== undefined;
-  if (hasSignature !== (publicKey !== undefined)) {
-    fail('signature and publicKey must be supplied together for a hash-locked Pool');
-  }
-  const leaves: Buffer[] = [];
-  if (signature !== undefined && publicKey !== undefined) {
-    validateAuthorization(signature, publicKey);
-    leaves.push(Buffer.from(signature), Buffer.from(publicKey));
-  }
-  leaves.push(...contextLeaves(tx, option, layout));
+  leaves.push(...context());
   inputTxs.forEach((parent, index) => {
     assertTransaction(parent, `inputTxs[${index}]`);
     const vout = assertParentLink(tx, index + 1, parent, `tx.vin[${index + 1}]`, true);
@@ -412,9 +428,10 @@ export function buildPoolUnlockScript(options: PoolUnlockOptions): tbc.Script {
     getTbc20StandardCurrentInputsData(tx),
     encodeTbc20StandardUnsignedLe(option),
     ...ancestorLeaves(prePreTx, ancestorVout),
-    ...parentLeaves(preTx)
+    ...parentLeaves(preTx),
+    ...parentTapes.map((vout) => outputAt(preTx, vout, 'Pool reserve Tape').script.toBuffer())
   );
-  if (leaves.length !== getPoolUnlockLeafCount(option, hasSignature)) {
+  if (leaves.length !== expectedLeaves) {
     fail(`internal active ABI leaf count mismatch: ${leaves.length}`);
   }
   const script = new tbc.Script();

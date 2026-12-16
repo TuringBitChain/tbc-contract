@@ -9,6 +9,7 @@ export type PoolVersionInfo = CodeSize & (
   | { readonly family: 'pool'; readonly version: 1; readonly sdk: 'poolNFT' }
   | { readonly family: 'pool'; readonly version: 2; readonly sdk: 'poolNFT2' }
   | { readonly family: 'pool'; readonly version: 3; readonly sdk: 'TBCAMM' }
+  | { readonly family: 'pool'; readonly version: 'ft-ft'; readonly sdk: 'TBCAMMFF' }
 );
 export type FTVersionInfo = CodeSize & (
   | { readonly family: 'ft'; readonly version: 'legacy'; readonly sdk: 'FT'; readonly legacyVersion: 1 | 2 | 3 | 4 }
@@ -81,6 +82,196 @@ export class TBCAMM {
   unlockLP(options: TBCAMMUnlockLPOptions): Promise<TBCAMMBuildResult>;
 }
 
+
+// FT/FT AMM. Both token amounts and LP shares use raw bigint units.
+export class TBCAMMFF {
+  constructor(options: TBCAMMFFConfig);
+  readonly tapeSize: number;
+  static fromPool(poolTx: Transaction, ftAGenesisTx: Transaction, ftBGenesisTx: Transaction,
+    feeAddress?: string): TBCAMMFF;
+  readPoolState(poolTx: Transaction): TBCAMMFFState;
+  quoteAddLP(poolTx: Transaction, amount: TBCAMMFFAddLPAmount | bigint, incrementFtBRaw?: bigint): TBCAMMFFAddLPQuote;
+  quoteRemoveLP(poolTx: Transaction, burnRaw: bigint): TBCAMMFFRemoveLPQuote;
+  /** Pay B, receive A. Fees are denominated in A. */
+  quoteSwapFTA(poolTx: Transaction, inputFtBRaw: bigint, minFtAOutRaw?: bigint): TBCAMMFFSwapQuote;
+  /** Pay A, receive B. Fees are denominated in B. */
+  quoteSwapFTB(poolTx: Transaction, inputFtARaw: bigint, minFtBOutRaw?: bigint): TBCAMMFFSwapQuote;
+  prepareMintTbcAmmFF(options: TBCAMMMintOptions): PreparedTBCAMMFFOperation;
+  mintTbcAmmFF(options: TBCAMMMintOptions): Promise<TBCAMMFFMintResult>;
+  prepareAddLP(options: TBCAMMFFAddLPOptions): PreparedTBCAMMFFOperation;
+  addLP(options: TBCAMMFFAddLPOptions): Promise<TBCAMMFFBuildResult>;
+  prepareRemoveLP(options: TBCAMMFFRemoveLPOptions): PreparedTBCAMMFFOperation;
+  removeLP(options: TBCAMMFFRemoveLPOptions): Promise<TBCAMMFFBuildResult>;
+  prepareSwapFTA(options: TBCAMMFFSwapFTAOptions): PreparedTBCAMMFFOperation;
+  swapFTA(options: TBCAMMFFSwapFTAOptions): Promise<TBCAMMFFBuildResult>;
+  prepareSwapFTB(options: TBCAMMFFSwapFTBOptions): PreparedTBCAMMFFOperation;
+  swapFTB(options: TBCAMMFFSwapFTBOptions): Promise<TBCAMMFFBuildResult>;
+  prepareTransferLP(options: TBCAMMTransferLPOptions): PreparedTBCAMMOperation;
+  transferLP(options: TBCAMMTransferLPOptions): Promise<TBCAMMBuildResult>;
+  prepareUnlockLP(options: TBCAMMUnlockLPOptions): PreparedTBCAMMOperation;
+  unlockLP(options: TBCAMMUnlockLPOptions): Promise<TBCAMMBuildResult>;
+}
+
+export function decodePoolFFTape(script: Buffer | Script): PoolFFTape;
+
+export interface PoolFFTapeFields extends Omit<PoolTapeFields, 'tbcAmount'> {
+  readonly ftBPartialHash: Buffer;
+  readonly ftBCodeSize: number;
+  readonly ftBAmount: bigint;
+  /** Both contract IDs use the display byte order of the trusted FT genesis txids. */
+  readonly ftBContractId: string;
+}
+
+export interface PoolFFTape extends PoolFFTapeFields {
+  /** The immutable 95 bytes between the pricing amounts and the marker push. */
+  readonly suffixData: Buffer;
+  readonly flag: 'POOLFFTAPE';
+  readonly variant: DecodedPoolTape['variant'];
+}
+
+export interface PoolFFMathState extends Pick<PoolFFTape, 'ftLpAmount' | 'ftAAmount' | 'ftBAmount'> {
+  readonly actualFtAAmount: bigint;
+  readonly actualFtBAmount: bigint;
+}
+
+export interface TBCAMMFFAddLPAmount {
+  /** Both budgets set the initial price. Subsequent deposits may specify either or both. */
+  incrementFtARaw?: bigint;
+  incrementFtBRaw?: bigint;
+}
+
+export interface TBCAMMFFConfig extends Omit<TBCAMMConfig, 'ftGenesisTx' | 'feeAddress'> {
+  /** P2PKH recipient stored in Tape and checked against FeeController in Code. */
+  feeAddress: string;
+  ftAGenesisTx: Transaction;
+  ftBGenesisTx: Transaction;
+}
+
+export interface TBCAMMFFState extends PoolFFMathState {
+  tape: PoolFFTape;
+  poolValue: bigint;
+  feeAddress: string;
+  serviceProviderTag: Buffer;
+  poolCodeHash: Buffer;
+  controllerPubKeyHashes: readonly string[];
+  codeScript: tbc.Script;
+  withLpLocktime: boolean;
+  outpoint: { txId: string; outputIndex: 0 };
+  snapshotHash: string;
+}
+
+export type TBCAMMFFReserveInput = Omit<TBCAMMAssetInput, 'parentTx' | 'outputIndex'> &
+  Partial<TBCAMMInputReference>;
+
+export interface TBCAMMFFOperationOptions extends TBCAMMMintOptions {
+  pool: TBCAMMPoolInput;
+  /** The parent transaction and reserve vouts are implicit and verified if supplied. */
+  poolFTA: TBCAMMFFReserveInput;
+  poolFTB: TBCAMMFFReserveInput;
+  /** Required for a controller pool. One of the 1–5 members signs input 0. */
+  controllerSigner?: TBCAMMSigningIdentity;
+  expectedSnapshotHash?: string;
+}
+
+export interface TBCAMMFFAddLPOptions extends TBCAMMFFOperationOptions, TBCAMMFFAddLPAmount {
+  userFTA: TBCAMMAssetInput;
+  userFTB: TBCAMMAssetInput;
+  lpReceiverAddress: string;
+  lpLockTime?: number;
+  minLpOutRaw?: bigint;
+  maxFtAInRaw?: bigint;
+  maxFtBInRaw?: bigint;
+}
+
+export interface TBCAMMFFRemoveLPOptions extends TBCAMMFFOperationOptions {
+  userLP: TBCAMMAssetInput;
+  burnAmountRaw: bigint;
+  receiverAddress: string;
+  minFtAOutRaw?: bigint;
+  minFtBOutRaw?: bigint;
+  lockTime?: number;
+}
+
+/** Swap names describe the token received, as in TBCAMM.swapFT. */
+export interface TBCAMMFFSwapFTAOptions extends TBCAMMFFOperationOptions {
+  userFTB: TBCAMMAssetInput;
+  inputFtBRaw: bigint;
+  minFtAOutRaw: bigint;
+  receiverAddress: string;
+}
+
+export interface TBCAMMFFSwapFTBOptions extends TBCAMMFFOperationOptions {
+  userFTA: TBCAMMAssetInput;
+  inputFtARaw: bigint;
+  minFtBOutRaw: bigint;
+  receiverAddress: string;
+}
+
+export interface TBCAMMFFAssetOutput extends Omit<TBCAMMAssetOutput, 'role'> {
+  role: 'pool-ft-a' | 'pool-ft-b' | 'user-ft-a' | 'user-ft-b' | 'ft-a-change' | 'ft-b-change'
+    | 'new-lp' | 'lp-burn' | 'lp-change' | 'ft-fee';
+}
+
+export interface TBCAMMFFLayout {
+  operation: 'mint' | 'addLP' | 'removeLP' | 'swapFTA' | 'swapFTB';
+  inputRoles: readonly string[];
+  assetOutputs: readonly TBCAMMFFAssetOutput[];
+  poolCodeVout: 0;
+  serviceFeeVout?: 8;
+}
+
+export type PoolFFSnapshot = Pick<TBCAMMFFState, 'snapshotHash' | 'outpoint'>;
+
+export interface TBCAMMFFAddLPQuote extends PoolFFSnapshot {
+  isFirstAddLP: boolean;
+  ftLpIncrementRaw: bigint;
+  ftAIncrementRaw: bigint;
+  ftBIncrementRaw: bigint;
+  ftAReserveIncrementRaw: bigint;
+  ftBReserveIncrementRaw: bigint;
+  nextState: PoolFFMathState;
+}
+
+export interface TBCAMMFFRemoveLPQuote extends PoolFFSnapshot {
+  ftLpBurnRaw: bigint;
+  ftADecrementRaw: bigint;
+  ftBDecrementRaw: bigint;
+  ftAReserveDecrementRaw: bigint;
+  ftBReserveDecrementRaw: bigint;
+  nextState: PoolFFMathState;
+}
+
+export interface TBCAMMFFSwapQuote extends PoolFFSnapshot {
+  direction: 'B_TO_A' | 'A_TO_B';
+  inputRaw: bigint;
+  grossOutRaw: bigint;
+  outputRaw: bigint;
+  fees: { totalFeeRaw: bigint; lpFeeRaw: bigint; serviceFeeRaw: bigint };
+  nextState: PoolFFMathState;
+}
+
+export type TBCAMMFFQuote = TBCAMMFFAddLPQuote | TBCAMMFFRemoveLPQuote | TBCAMMFFSwapQuote;
+
+export interface PreparedTBCAMMFFOperation {
+  readonly layout: TBCAMMFFLayout;
+  readonly quote: TBCAMMFFQuote | undefined;
+  readonly transaction: Transaction;
+  readonly signingRequests: readonly TBCAMMSigningRequest[];
+  readonly feeSat: bigint;
+  readonly changeVout: number | undefined;
+  finalize(signatures: readonly TBCAMMSignature[]): TBCAMMFFBuildResult;
+  sign(): Promise<TBCAMMFFBuildResult>;
+}
+
+export interface TBCAMMFFBuildResult extends TBCAMMTransactionResult {
+  layout: TBCAMMFFLayout;
+  nextState?: TBCAMMFFState;
+  quote?: TBCAMMFFQuote;
+}
+export interface TBCAMMFFMintResult extends TBCAMMFFBuildResult {
+  source: TBCAMMTransactionResult;
+  transactions: readonly Transaction[];
+}
 
 export type PoolAuthorization =
   | { readonly kind: "public" }
